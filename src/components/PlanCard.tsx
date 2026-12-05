@@ -20,6 +20,11 @@ function estimatePlanCostUsd(model: string, estTokens: number): number {
   return (estIn / 1_000_000) * inRate + (estOut / 1_000_000) * outRate;
 }
 
+function formatPct(value: number | undefined): string {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return '';
+  return `${Math.round(value * 100)}%`;
+}
+
 export function PlanCard({ task, submitting, onRun, onViewTrace }: PlanCardProps) {
   const plan = task.plan;
   const [enabledSkills, setEnabledSkills] = useState<string[]>([]);
@@ -39,9 +44,9 @@ export function PlanCard({ task, submitting, onRun, onViewTrace }: PlanCardProps
       <section className="stage-sheet" aria-labelledby="plan-heading">
         <div className="stage-header">
           <div>
-            <h2 id="plan-heading" className="stage-title">
+            <h1 id="plan-heading" className="stage-title">
               Execution plan
-            </h2>
+            </h1>
             <p className="stage-subtitle">
               Confirm the brief in Stage 3 to generate an execution plan.
             </p>
@@ -76,18 +81,30 @@ export function PlanCard({ task, submitting, onRun, onViewTrace }: PlanCardProps
     <section className="stage-sheet" aria-labelledby="plan-heading">
       <div className="stage-header">
         <div>
-          <h2 id="plan-heading" className="stage-title">
+          <h1 id="plan-heading" className="stage-title">
             Execution plan
-          </h2>
+          </h1>
           <p className="stage-subtitle">
-            Planner chose the skills, tools, worker model, and thinking level for this brief. Toggle
-            any option before launching the background run.
+            {plan.routingSource === 'decisions'
+              ? 'Routing selected the thinking level, skills, and tools with calibrated confidence. Adjust any option before starting the run.'
+              : 'Planner chose the skills, tools, worker model, and thinking level for this brief. Adjust any option before starting.'}
           </p>
         </div>
-        <span className="status-badge">
-          {plan.worker.runtime} · {plan.worker.model}
-        </span>
+        <div className="plan-header-badges">
+          {plan.routingSource === 'decisions' && (
+            <span className="decision-conf-pill" title="Routed via Gemini Decisions API">
+              Calibrated routing
+            </span>
+          )}
+          <span className="status-badge">{plan.worker.model}</span>
+        </div>
       </div>
+
+      {plan.routingFallbackError && (
+        <div className="banner banner-warning" role="note">
+          Calibrated routing fell back to the planner model: {plan.routingFallbackError}
+        </div>
+      )}
 
       {(submitting || isRunning) && (
         <div className="progress-bar" role="status" aria-label="Starting or running brief">
@@ -96,31 +113,41 @@ export function PlanCard({ task, submitting, onRun, onViewTrace }: PlanCardProps
       )}
 
       {/* Worker Runtime / Model / Thinking */}
-      <div className="plan-section">
+      <div className="stage-section">
         <div className="section-heading-row">
-          <h3 className="section-heading">Worker configuration</h3>
-          <span className="plan-meta-pill">
-            est. ~{plan.est_tokens.toLocaleString()} tokens (~${estCost.toFixed(4)})
+          <h2 className="section-heading">Worker setup</h2>
+          <span className="meta-tag">
+            Est. {plan.est_tokens.toLocaleString()} tokens (~${estCost.toFixed(4)})
           </span>
         </div>
 
-        <div className="plan-worker-grid">
-          <div className="plan-kv-card">
+        <div className="plan-worker-strip">
+          <div className="plan-kv-cell">
             <span className="plan-kv-label">Runtime</span>
             <span className="plan-kv-value">{plan.worker.runtime}</span>
           </div>
-          <div className="plan-kv-card">
+          <div className="plan-kv-cell">
             <span className="plan-kv-label">Worker model</span>
             <span className="plan-kv-value">{plan.worker.model}</span>
           </div>
-          <div className="plan-kv-card">
+          <div className="plan-kv-cell">
             <span className="plan-kv-label">Output format</span>
             <span className="plan-kv-value">{plan.output_format}</span>
           </div>
-          <div className="plan-kv-card">
-            <label htmlFor="plan-thinking-select" className="plan-kv-label">
-              Thinking level
-            </label>
+          <div className="plan-kv-cell">
+            <div className="plan-kv-label-row">
+              <label htmlFor="plan-thinking-select" className="plan-kv-label">
+                Thinking level
+              </label>
+              {typeof plan.worker.thinkingConfidence === 'number' && (
+                <span
+                  className="decision-conf-pill"
+                  title="Calibrated confidence for the routed thinking level"
+                >
+                  {formatPct(plan.worker.thinkingConfidence)}
+                </span>
+              )}
+            </div>
             <select
               id="plan-thinking-select"
               className="select-control plan-thinking-select"
@@ -131,26 +158,45 @@ export function PlanCard({ task, submitting, onRun, onViewTrace }: PlanCardProps
               {THINKING_LEVELS.map((lvl) => (
                 <option key={lvl} value={lvl}>
                   {lvl}
+                  {plan.worker.thinkingProbabilities
+                    ? ` (${formatPct(plan.worker.thinkingProbabilities[lvl])})`
+                    : ''}
                 </option>
               ))}
             </select>
+            {plan.worker.thinkingProbabilities && (
+              <div className="decision-prob-strip" aria-label="Thinking level probabilities">
+                {THINKING_LEVELS.map((lvl) => (
+                  <span
+                    key={lvl}
+                    className={
+                      lvl === plan.worker.thinking ? 'decision-prob-win' : 'decision-prob-item'
+                    }
+                  >
+                    {lvl} {formatPct(plan.worker.thinkingProbabilities?.[lvl])}
+                  </span>
+                ))}
+              </div>
+            )}
           </div>
         </div>
 
-        <p className="plan-reason-box">
+        <p className="plan-reason-note">
           <strong>Why this setup:</strong> {plan.worker.reason}
         </p>
       </div>
 
       {/* Skills */}
-      <div className="plan-section">
+      <div className="stage-section">
         <div className="section-heading-row">
-          <h3 className="section-heading">Selected skills ({enabledSkills.length}/{plan.skills.length})</h3>
-          <span className="footer-note">Full text injected into worker system instruction</span>
+          <h2 className="section-heading">
+            Selected skills ({enabledSkills.length}/{plan.skills.length})
+          </h2>
+          <span className="footer-note">Added to the worker system instructions</span>
         </div>
 
         {plan.skills.length === 0 ? (
-          <p className="empty-note">Planner did not select any skills for this brief.</p>
+          <p className="empty-note">No domain skills selected for this brief.</p>
         ) : (
           <div className="plan-item-list">
             {plan.skills.map((skill) => {
@@ -168,8 +214,15 @@ export function PlanCard({ task, submitting, onRun, onViewTrace }: PlanCardProps
                   />
                   <div className="plan-item-body">
                     <div className="plan-item-head">
-                      <span className="check-pill check-pill-code">{skill.name}</span>
-                      <span className="plan-item-state">{checked ? 'Injected' : 'Disabled'}</span>
+                      <div className="plan-item-head-left">
+                        <span className="check-pill check-pill-code">{skill.name}</span>
+                        {typeof skill.confidence === 'number' && (
+                          <span className="decision-conf-pill">
+                            {formatPct(skill.confidence)} confidence
+                          </span>
+                        )}
+                      </div>
+                      <span className="plan-item-state">{checked ? 'Active' : 'Off'}</span>
                     </div>
                     <p className="plan-item-reason">{skill.reason}</p>
                   </div>
@@ -181,10 +234,12 @@ export function PlanCard({ task, submitting, onRun, onViewTrace }: PlanCardProps
       </div>
 
       {/* Tools */}
-      <div className="plan-section">
+      <div className="stage-section">
         <div className="section-heading-row">
-          <h3 className="section-heading">Planned tools ({enabledTools.length}/{plan.tools.length})</h3>
-          <span className="footer-note">Built-in Gemini tools &amp; NTUMods MCP wired live</span>
+          <h2 className="section-heading">
+            Tools ({enabledTools.length}/{plan.tools.length})
+          </h2>
+          <span className="footer-note">Live search, Python execution, and NTUMods lookup</span>
         </div>
 
         {plan.tools.length === 0 ? (
@@ -206,10 +261,15 @@ export function PlanCard({ task, submitting, onRun, onViewTrace }: PlanCardProps
                   />
                   <div className="plan-item-body">
                     <div className="plan-item-head">
-                      <span className="check-pill check-pill-llm">{tool.name}</span>
-                      <span className="plan-item-state">
-                        {checked ? 'Enabled' : 'Disabled'}
-                      </span>
+                      <div className="plan-item-head-left">
+                        <span className="check-pill check-pill-llm">{tool.name}</span>
+                        {typeof tool.confidence === 'number' && (
+                          <span className="decision-conf-pill">
+                            {formatPct(tool.confidence)} confidence
+                          </span>
+                        )}
+                      </div>
+                      <span className="plan-item-state">{checked ? 'Enabled' : 'Off'}</span>
                     </div>
                     <p className="plan-item-reason">{tool.reason}</p>
                   </div>
@@ -221,23 +281,23 @@ export function PlanCard({ task, submitting, onRun, onViewTrace }: PlanCardProps
       </div>
 
       {/* Worker Prompt Preview */}
-      <div className="plan-section">
+      <div className="stage-section">
         <div className="section-heading-row">
-          <h3 className="section-heading">Engineered worker prompt</h3>
-          <span className="footer-note">Paired with fresh context pack (no raw history)</span>
+          <h2 className="section-heading">Engineered worker prompt</h2>
+          <span className="footer-note">Sent with a fresh context pack (no raw history)</span>
         </div>
         <pre className="code-block">{plan.worker_prompt}</pre>
       </div>
 
       <div className="stage-footer">
         <span className="footer-note">
-          POST /api/tasks/:id/run returns 202 and streams worker, verifier, and quotes_exist
-          progress through Firestore.
+          Runs in the background with live progress, automatic verification, and up to two
+          revisions.
         </span>
         <div className="footer-actions">
           {hasRun && (
             <button type="button" className="btn" onClick={onViewTrace}>
-              View run trace →
+              View run trace
             </button>
           )}
           <button

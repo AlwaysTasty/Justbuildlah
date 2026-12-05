@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import type { ExamPlanBlock, ExamPlanExam, ExamPrepPlanJson } from '../types';
 
 /**
@@ -66,7 +66,8 @@ export function parseExamPrepPlanClient(outputText: string): ExamPrepPlanJson | 
       return {
         plan,
         exams,
-        summary: typeof obj.summary === 'string' && obj.summary.trim() ? obj.summary.trim() : undefined,
+        summary:
+          typeof obj.summary === 'string' && obj.summary.trim() ? obj.summary.trim() : undefined,
         daily_hours_budget:
           typeof obj.daily_hours_budget === 'number' && Number.isFinite(obj.daily_hours_budget)
             ? obj.daily_hours_budget
@@ -80,13 +81,18 @@ export function parseExamPrepPlanClient(outputText: string): ExamPrepPlanJson | 
   return null;
 }
 
+function plural(n: number, singular: string, pluralWord?: string): string {
+  return `${n} ${n === 1 ? singular : (pluralWord ?? `${singular}s`)}`;
+}
+
 interface ExamPlanViewProps {
   outputText: string;
   compact?: boolean;
 }
 
 export function ExamPlanView({ outputText, compact = false }: ExamPlanViewProps) {
-  const [viewMode, setViewMode] = useState<'table' | 'raw'>('table');
+  const [viewMode, setViewMode] = useState<'schedule' | 'raw'>('schedule');
+  const idPrefix = useId();
   const parsed = parseExamPrepPlanClient(outputText);
 
   if (!parsed) {
@@ -97,9 +103,9 @@ export function ExamPlanView({ outputText, compact = false }: ExamPlanViewProps)
     );
   }
 
-  // Compute per-module planned hours and per-day totals
   const hoursByModule = new Map<string, number>();
-  const hoursByDate = new Map<string, number>();
+  const dayGroups: Array<{ date: string; totalHours: number; blocks: ExamPlanBlock[] }> = [];
+  const dayGroupMap = new Map<string, { date: string; totalHours: number; blocks: ExamPlanBlock[] }>();
 
   const sortedPlan = [...parsed.plan].sort((a, b) => {
     const dateCmp = a.date.localeCompare(b.date);
@@ -112,38 +118,51 @@ export function ExamPlanView({ outputText, compact = false }: ExamPlanViewProps)
     const hrs = Number.isFinite(block.hours) && block.hours > 0 ? block.hours : 0;
     totalHours = Number((totalHours + hrs).toFixed(2));
     hoursByModule.set(block.module, Number(((hoursByModule.get(block.module) ?? 0) + hrs).toFixed(2)));
-    hoursByDate.set(block.date, Number(((hoursByDate.get(block.date) ?? 0) + hrs).toFixed(2)));
+
+    let group = dayGroupMap.get(block.date);
+    if (!group) {
+      group = { date: block.date, totalHours: 0, blocks: [] };
+      dayGroupMap.set(block.date, group);
+      dayGroups.push(group);
+    }
+    group.totalHours = Number((group.totalHours + hrs).toFixed(2));
+    group.blocks.push(block);
   }
 
   const sortedExams = [...parsed.exams].sort((a, b) => a.date.localeCompare(b.date));
 
-  return (
-    <div className={`exam-plan-view${compact ? ' exam-plan-view-compact' : ''}`}>
+  const schedulePanelId = `${idPrefix}-schedule`;
+  const rawPanelId = `${idPrefix}-raw`;
+
+  const body = (
+    <div className="exam-plan-view">
       <div className="exam-plan-toolbar">
         <div className="exam-plan-stats">
-          <span className="plan-meta-pill">{sortedExams.length} exam(s)</span>
-          <span className="plan-meta-pill">{sortedPlan.length} study block(s)</span>
-          <span className="plan-meta-pill">{hoursByDate.size} day(s)</span>
-          <span className="plan-meta-pill">{totalHours}h total</span>
+          <span className="exam-plan-stat-strong">{plural(sortedExams.length, 'exam')}</span>
+          <span>{plural(dayGroups.length, 'day')}</span>
+          <span>{totalHours}h planned</span>
           {typeof parsed.daily_hours_budget === 'number' && (
-            <span className="plan-meta-pill">cap: {parsed.daily_hours_budget}h/day</span>
+            <span>Cap {parsed.daily_hours_budget}h/day</span>
           )}
         </div>
-        <div className="exam-plan-toggle" role="tablist" aria-label="Exam plan display format">
+
+        <div className="segmented-control" role="tablist" aria-label="Exam plan display format">
           <button
             type="button"
             role="tab"
-            aria-selected={viewMode === 'table'}
-            className={`btn btn-small${viewMode === 'table' ? ' btn-primary' : ''}`}
-            onClick={() => setViewMode('table')}
+            aria-selected={viewMode === 'schedule'}
+            aria-controls={schedulePanelId}
+            className="segmented-btn"
+            onClick={() => setViewMode('schedule')}
           >
-            Table view
+            Schedule
           </button>
           <button
             type="button"
             role="tab"
             aria-selected={viewMode === 'raw'}
-            className={`btn btn-small${viewMode === 'raw' ? ' btn-primary' : ''}`}
+            aria-controls={rawPanelId}
+            className="segmented-btn"
             onClick={() => setViewMode('raw')}
           >
             Raw JSON
@@ -152,16 +171,16 @@ export function ExamPlanView({ outputText, compact = false }: ExamPlanViewProps)
       </div>
 
       {viewMode === 'raw' ? (
-        <pre className={compact ? 'compare-specimen-body exam-plan-raw' : 'deliverable-surface exam-plan-raw'}>
-          {outputText}
-        </pre>
+        <div id={rawPanelId} role="tabpanel">
+          <pre className="deliverable-surface exam-plan-raw">{outputText}</pre>
+        </div>
       ) : (
-        <div className="exam-plan-tables-stack">
+        <div id={schedulePanelId} role="tabpanel" className="exam-plan-view">
           {parsed.summary && <p className="exam-plan-summary">{parsed.summary}</p>}
 
           {sortedExams.length > 0 && (
-            <div className="exam-plan-block">
-              <div className="exam-plan-subhead">NTUMods exam dates</div>
+            <div>
+              <h3 className="exam-plan-subhead">NTUMods exam dates</h3>
               <div className="exam-table-scroll">
                 <table className="exam-plan-table">
                   <thead>
@@ -169,8 +188,10 @@ export function ExamPlanView({ outputText, compact = false }: ExamPlanViewProps)
                       <th scope="col">Module</th>
                       <th scope="col">Exam date</th>
                       <th scope="col">Time</th>
-                      <th scope="col">Title</th>
-                      <th scope="col" className="num-col">Planned</th>
+                      {!compact && <th scope="col">Title</th>}
+                      <th scope="col" className="num-col">
+                        Planned
+                      </th>
                     </tr>
                   </thead>
                   <tbody>
@@ -179,15 +200,15 @@ export function ExamPlanView({ outputText, compact = false }: ExamPlanViewProps)
                       const timeRange =
                         exam.start_time && exam.end_time
                           ? `${exam.start_time} – ${exam.end_time}`
-                          : exam.start_time ?? '—';
+                          : (exam.start_time ?? '—');
                       return (
                         <tr key={`${exam.module}-${idx}`}>
                           <td className="mono-cell">
-                            <span className="rubric-id">{exam.module}</span>
+                            <span className="exam-module-code">{exam.module}</span>
                           </td>
                           <td className="mono-cell">{exam.date || '—'}</td>
                           <td className="mono-cell">{timeRange}</td>
-                          <td>{exam.name ?? '—'}</td>
+                          {!compact && <td>{exam.name ?? '—'}</td>}
                           <td className="mono-cell num-col">{plannedHrs}h</td>
                         </tr>
                       );
@@ -198,50 +219,41 @@ export function ExamPlanView({ outputText, compact = false }: ExamPlanViewProps)
             </div>
           )}
 
-          {sortedPlan.length > 0 && (
-            <div className="exam-plan-block">
-              <div className="exam-plan-subhead">Study schedule</div>
-              <div className="exam-table-scroll exam-table-scroll-tall">
-                <table className="exam-plan-table">
-                  <thead>
-                    <tr>
-                      <th scope="col">Date</th>
-                      <th scope="col">Module</th>
-                      <th scope="col" className="num-col">Hours</th>
-                      <th scope="col" className="num-col">Day total</th>
-                      <th scope="col">Topic &amp; activity</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {sortedPlan.map((block, idx) => {
-                      const prevDate = idx > 0 ? sortedPlan[idx - 1].date : null;
-                      const isNewDay = block.date !== prevDate;
-                      const dayTotal = hoursByDate.get(block.date) ?? 0;
-                      const overBudget =
-                        typeof parsed.daily_hours_budget === 'number' &&
-                        dayTotal > parsed.daily_hours_budget + 1e-6;
-
-                      return (
-                        <tr
-                          key={`${block.date}-${block.module}-${idx}`}
-                          className={isNewDay && idx > 0 ? 'exam-day-divider' : undefined}
+          {dayGroups.length > 0 && (
+            <div>
+              <h3 className="exam-plan-subhead">Study schedule</h3>
+              <div className="agenda-list">
+                {dayGroups.map((group) => {
+                  const overBudget =
+                    typeof parsed.daily_hours_budget === 'number' &&
+                    group.totalHours > parsed.daily_hours_budget + 1e-6;
+                  return (
+                    <div
+                      key={group.date}
+                      className={`agenda-day${compact ? ' agenda-day-compact' : ''}`}
+                    >
+                      <div className="agenda-date-col">
+                        <span className="agenda-date">{group.date}</span>
+                        <span
+                          className={`agenda-day-total${overBudget ? ' exam-over-budget' : ''}`}
                         >
-                          <td className="mono-cell">{isNewDay ? block.date : ''}</td>
-                          <td className="mono-cell">
-                            <span className="check-pill check-pill-code">{block.module}</span>
-                          </td>
-                          <td className="mono-cell num-col">
-                            {Number.isFinite(block.hours) ? `${block.hours}h` : '—'}
-                          </td>
-                          <td className={`mono-cell num-col${overBudget ? ' exam-over-budget' : ''}`}>
-                            {isNewDay ? `${dayTotal}h` : ''}
-                          </td>
-                          <td>{block.topic}</td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
+                          {group.totalHours}h total
+                        </span>
+                      </div>
+                      <div className="agenda-blocks">
+                        {group.blocks.map((block, idx) => (
+                          <div key={`${group.date}-${block.module}-${idx}`} className="agenda-block">
+                            <span className="exam-module-code">{block.module}</span>
+                            <span className="agenda-block-hours">
+                              {Number.isFinite(block.hours) ? `${block.hours}h` : '—'}
+                            </span>
+                            <span className="agenda-block-topic">{block.topic}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             </div>
           )}
@@ -249,4 +261,10 @@ export function ExamPlanView({ outputText, compact = false }: ExamPlanViewProps)
       )}
     </div>
   );
+
+  if (compact) {
+    return <div className="compare-specimen-body">{body}</div>;
+  }
+
+  return body;
 }

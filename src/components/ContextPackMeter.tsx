@@ -19,8 +19,9 @@ export function ContextPackMeter({
   compact = false,
 }: ContextPackMeterProps) {
   const maxVal = Math.max(contextPackTokens, rawHistoryTokens, 1);
-  const packPct = Math.max(4, Math.round((contextPackTokens / maxVal) * 100));
-  const historyPct = rawHistoryTokens > 0 ? Math.max(4, Math.round((rawHistoryTokens / maxVal) * 100)) : 0;
+  const packScale = Math.max(0.04, Math.min(1, contextPackTokens / maxVal));
+  const historyScale =
+    rawHistoryTokens > 0 ? Math.max(0.04, Math.min(1, rawHistoryTokens / maxVal)) : 0;
 
   const savedTokens = rawHistoryTokens - contextPackTokens;
   const savedPct =
@@ -36,15 +37,15 @@ export function ContextPackMeter({
       <div className="ctx-meter-head">
         <span className="ctx-meter-title">
           {compact
-            ? `Context pack vs. history (attempt ${attempt})`
-            : `Attempt ${attempt} started fresh: ${formatTokenShort(contextPackTokens)}-token pack vs. ${formatTokenShort(rawHistoryTokens)} of stored history`}
+            ? `Attempt ${attempt} pack vs. history`
+            : `Attempt ${attempt} started fresh: ${formatTokenShort(contextPackTokens)}-token pack vs. ${formatTokenShort(rawHistoryTokens)} stored`}
         </span>
         {savedPct !== null ? (
           <span className="ctx-meter-badge ctx-meter-badge-saved">
             {savedPct}% smaller than history
           </span>
         ) : (
-          <span className="ctx-meter-badge">Fresh pack (no raw history)</span>
+          <span className="ctx-meter-badge">Fresh pack</span>
         )}
       </div>
 
@@ -55,7 +56,10 @@ export function ContextPackMeter({
             <span className="ctx-meter-val">{contextPackTokens.toLocaleString()} tok</span>
           </div>
           <div className="ctx-meter-track">
-            <div className="ctx-meter-fill ctx-meter-fill-pack" style={{ width: `${packPct}%` }} />
+            <div
+              className="ctx-meter-fill ctx-meter-fill-pack"
+              style={{ transform: `scaleX(${packScale})` }}
+            />
           </div>
         </div>
 
@@ -67,7 +71,7 @@ export function ContextPackMeter({
           <div className="ctx-meter-track">
             <div
               className="ctx-meter-fill ctx-meter-fill-history"
-              style={{ width: `${historyPct}%` }}
+              style={{ transform: `scaleX(${historyScale})` }}
             />
           </div>
         </div>
@@ -75,8 +79,8 @@ export function ContextPackMeter({
 
       {!compact && (
         <p className="ctx-meter-note">
-          Workers never receive raw chat history. Each attempt gets only the confirmed brief, rubric,
-          active skills, and a compressed revision summary (&le;300 tokens).
+          Workers never receive raw chat history. Each attempt receives only the confirmed brief,
+          rubric, active skills, and a compact revision summary (&le;300 tokens).
         </p>
       )}
     </div>

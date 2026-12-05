@@ -39,7 +39,22 @@ if ($gcloudCmd) {
   $gcloud = $fallback
 }
 
-$envVars = "PLANNER_MODEL=$($models['PLANNER_MODEL']),WORKER_MODEL=$($models['WORKER_MODEL']),VERIFIER_MODEL=$($models['VERIFIER_MODEL']),GRADER_MODEL=$($models['GRADER_MODEL']),WORKER_RUNTIME=direct,FIREBASE_PROJECT_ID=brief-a0a78"
+$decisionsEnabled = 'true'
+foreach ($line in Get-Content -Path $envPath) {
+  $trimmed = $line.Trim()
+  if (-not $trimmed -or $trimmed.StartsWith('#')) { continue }
+  $parts = $trimmed -split '=', 2
+  if ($parts.Length -ne 2) { continue }
+  $key = $parts[0].Trim()
+  if ($key -eq 'DECISIONS_ENABLED') {
+    $val = $parts[1].Trim().Trim('"').Trim("'")
+    if ($val) {
+      $decisionsEnabled = $val
+    }
+  }
+}
+
+$envVars = "PLANNER_MODEL=$($models['PLANNER_MODEL']),WORKER_MODEL=$($models['WORKER_MODEL']),VERIFIER_MODEL=$($models['VERIFIER_MODEL']),GRADER_MODEL=$($models['GRADER_MODEL']),WORKER_RUNTIME=direct,DECISIONS_ENABLED=$decisionsEnabled,FIREBASE_PROJECT_ID=brief-a0a78"
 
 & $gcloud run deploy brief `
   --source . `

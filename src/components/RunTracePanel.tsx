@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import type { ChecklistItem, RunRecord, TaskRecord, ThoughtRecord, ToolCallLog } from '../types';
 import { ContextPackMeter } from './ContextPackMeter';
 
@@ -20,16 +21,16 @@ function formatUsd(usd: number): string {
   return `$${usd.toFixed(4)}`;
 }
 
-function checklistBadgeLabel(status: ChecklistItem['status']): string {
+function checklistSymbol(status: ChecklistItem['status']): string {
   switch (status) {
     case 'done':
-      return 'done';
+      return '✓';
     case 'doing':
-      return 'doing';
+      return '…';
     case 'failed':
-      return 'failed';
+      return '!';
     default:
-      return 'todo';
+      return '·';
   }
 }
 
@@ -37,6 +38,23 @@ function asRecord(value: unknown): Record<string, unknown> | null {
   return value && typeof value === 'object' && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : null;
+}
+
+function formatToolTitle(call: ToolCallLog): string {
+  const rec = asRecord(call.args);
+  if (call.name === 'google_search' && rec && typeof rec.query === 'string') {
+    return `${call.name}: "${rec.query}"`;
+  }
+  if (call.name === 'code_execution') {
+    const lang = rec && typeof rec.language === 'string' ? rec.language.toLowerCase() : 'python';
+    return `code_execution (${lang})`;
+  }
+  if (call.name.startsWith('ntumods.') && rec) {
+    const code =
+      typeof rec.code === 'string' ? rec.code : typeof rec.query === 'string' ? rec.query : '';
+    return code ? `${call.name} (${code})` : call.name;
+  }
+  return call.name;
 }
 
 function renderToolCallArgs(call: ToolCallLog) {
@@ -51,21 +69,19 @@ function renderToolCallArgs(call: ToolCallLog) {
   }
 
   if (call.name === 'code_execution' && rec && typeof rec.code === 'string') {
-    const language = typeof rec.language === 'string' ? rec.language : 'PYTHON';
-    return (
-      <div className="tool-call-code-wrap">
-        <span className="tool-call-lang">{language}</span>
-        <pre className="tool-code-block">{rec.code}</pre>
-      </div>
-    );
+    return <pre className="tool-code-block">{rec.code}</pre>;
   }
 
   if (call.name.startsWith('ntumods.') && rec) {
-    const entries = Object.entries(rec).filter(([, v]) => v !== undefined && v !== null && v !== '');
+    const entries = Object.entries(rec).filter(
+      ([, v]) => v !== undefined && v !== null && v !== '',
+    );
     if (entries.length === 0) return null;
     return (
       <div className="tool-call-args">
-        {entries.map(([k, v]) => `${k}=${typeof v === 'string' ? `"${v}"` : JSON.stringify(v)}`).join(', ')}
+        {entries
+          .map(([k, v]) => `${k}=${typeof v === 'string' ? `"${v}"` : JSON.stringify(v)}`)
+          .join(', ')}
       </div>
     );
   }
@@ -91,6 +107,15 @@ export function RunTracePanel({
 }: RunTracePanelProps) {
   const isActive = task.status === 'running' || task.status === 'verifying';
   const latestRun = runs.length > 0 ? runs[runs.length - 1] : null;
+  const [selectedAttempt, setSelectedAttempt] = useState<number>(latestRun?.attempt ?? 1);
+
+  useEffect(() => {
+    if (latestRun) {
+      setSelectedAttempt(latestRun.attempt);
+    }
+  }, [task.id, latestRun?.attempt]);
+
+  const activeRun = runs.find((r) => r.attempt === selectedAttempt) ?? latestRun;
   const runThoughts = thoughts.filter((t) => t.stage !== 'intake' && t.stage !== 'clarify');
 
   const statusHeadline =
@@ -101,10 +126,16 @@ export function RunTracePanel({
         : task.status === 'done'
           ? task.verificationPassed
             ? `Verified and passed on attempt ${task.attemptCount || runs.length}.`
-            : `Completed after ${task.attemptCount || runs.length} attempts (max 2 revisions reached).`
+            : `Completed after ${task.attemptCount || runs.length} attempts (maximum 2 revisions reached).`
           : task.status === 'failed'
-            ? 'Pipeline stopped with an error.'
+            ? 'Run stopped with an error.'
             : 'Ready to run.';
+
+  const detChecks = activeRun ? activeRun.codeChecks.filter((c) => c.fn !== 'quotes_exist') : [];
+  const quoteChecks = activeRun ? activeRun.codeChecks.filter((c) => c.fn === 'quotes_exist') : [];
+  const detPassCount = detChecks.filter((c) => c.pass).length;
+  const quotePassCount = quoteChecks.filter((c) => c.pass).length;
+  const passCount = activeRun ? activeRun.scores.filter((s) => s.pass).length : 0;
 
   return (
     <section
@@ -113,9 +144,9 @@ export function RunTracePanel({
     >
       <div className="stage-header">
         <div>
-          <h2 id="trace-heading" className="stage-title">
-            Run &amp; verification trace
-          </h2>
+          <h1 id="trace-heading" className="stage-title">
+            Run and verification trace
+          </h1>
           <p className="stage-subtitle">{statusHeadline}</p>
         </div>
         <span
@@ -127,7 +158,15 @@ export function RunTracePanel({
                 : ''
           }`}
         >
-          {task.status}
+          {task.status === 'done'
+            ? 'Completed'
+            : task.status === 'running'
+              ? 'Running'
+              : task.status === 'verifying'
+                ? 'Verifying'
+                : task.status === 'failed'
+                  ? 'Stopped'
+                  : 'Ready'}
         </span>
       </div>
 
@@ -143,7 +182,6 @@ export function RunTracePanel({
         </div>
       )}
 
-      {/* §10 Context Pack vs. Stored History Meter (M3) */}
       {latestRun && latestRun.contextPackTokens > 0 && (
         <ContextPackMeter
           attempt={latestRun.attempt}
@@ -152,23 +190,26 @@ export function RunTracePanel({
         />
       )}
 
-      {/* Live Checklist */}
-      <div className="plan-section">
+      {/* Live Checklist Ledger */}
+      <div className="stage-section">
         <div className="section-heading-row">
-          <h3 className="section-heading">Live checklist</h3>
+          <h2 className="section-heading">Live checklist</h2>
           <span className="footer-note">
-            {checklist.filter((c) => c.status === 'done').length}/{checklist.length} completed
+            {checklist.filter((c) => c.status === 'done').length} of {checklist.length} completed
           </span>
         </div>
 
         {checklist.length === 0 ? (
-          <p className="empty-note">Waiting for background worker steps from Firestore...</p>
+          <p className="empty-note">Waiting for background steps to begin...</p>
         ) : (
-          <ol className="checklist-list">
+          <ol className="checklist-ledger">
             {checklist.map((item) => (
               <li key={item.id} className={`checklist-row checklist-row-${item.status}`}>
-                <span className={`checklist-pill checklist-pill-${item.status}`}>
-                  {checklistBadgeLabel(item.status)}
+                <span
+                  className={`checklist-mark checklist-mark-${item.status}`}
+                  aria-label={item.status}
+                >
+                  {checklistSymbol(item.status)}
                 </span>
                 <div className="checklist-body">
                   <div className="checklist-label">{item.label}</div>
@@ -180,204 +221,238 @@ export function RunTracePanel({
         )}
       </div>
 
-      {/* Runs / Attempts */}
-      <div className="plan-section">
+      {/* Attempts & Telemetry (Tabbed single-attempt view) */}
+      <div className="stage-section">
         <div className="section-heading-row">
-          <h3 className="section-heading">Attempts &amp; telemetry ({runs.length})</h3>
-          <span className="footer-note">Max 2 revisions (up to 3 total attempts)</span>
+          <h2 className="section-heading">Attempts ({runs.length})</h2>
+          <span className="footer-note">Up to 2 automatic revisions (3 total attempts)</span>
         </div>
 
-        {runs.length === 0 ? (
+        {!activeRun ? (
           <p className="empty-note">No worker attempts recorded yet.</p>
         ) : (
-          <div className="attempt-list">
-            {runs.map((run) => {
-              const passCount = run.scores.filter((s) => s.pass).length;
-              const detChecks = run.codeChecks.filter((c) => c.fn !== 'quotes_exist');
-              const quoteChecks = run.codeChecks.filter((c) => c.fn === 'quotes_exist');
-              const detPassCount = detChecks.filter((c) => c.pass).length;
-              const quotePassCount = quoteChecks.filter((c) => c.pass).length;
-
-              return (
-                <article key={run.id} className="attempt-card">
-                  <div className="attempt-card-head">
-                    <div className="attempt-title-group">
-                      <span className="rubric-id">Attempt {run.attempt}</span>
-                      <span className="attempt-model">
-                        {run.runtime} · {run.model} @ {run.thinking}
-                      </span>
-                    </div>
-                    <span
-                      className={`verdict-pill ${
-                        run.overall === 'pass'
-                          ? 'verdict-pill-pass'
-                          : run.overall === 'revise'
-                            ? 'verdict-pill-revise'
-                            : 'verdict-pill-pending'
-                      }`}
+          <>
+            <div className="attempt-header-bar">
+              {runs.length > 1 ? (
+                <div className="segmented-control" role="tablist" aria-label="Select attempt">
+                  {runs.map((run) => (
+                    <button
+                      key={run.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={run.attempt === activeRun.attempt}
+                      aria-controls="trace-attempt-panel"
+                      className="segmented-btn"
+                      onClick={() => setSelectedAttempt(run.attempt)}
                     >
-                      {run.overall ?? run.status}
-                    </span>
+                      Attempt {run.attempt}
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <span className="attempt-meta-inline">Attempt {activeRun.attempt}</span>
+              )}
+
+              <div className="footer-actions">
+                <span className="attempt-meta-inline">
+                  {activeRun.model} ({activeRun.thinking})
+                </span>
+                <span
+                  className={`verdict-tag ${
+                    activeRun.overall === 'pass'
+                      ? 'verdict-tag-pass'
+                      : activeRun.overall === 'revise'
+                        ? 'verdict-tag-fail'
+                        : 'verdict-tag-pending'
+                  }`}
+                >
+                  {activeRun.overall === 'pass'
+                    ? 'Passed'
+                    : activeRun.overall === 'revise'
+                      ? 'Revised'
+                      : activeRun.status}
+                </span>
+              </div>
+            </div>
+
+            <div id="trace-attempt-panel" role="tabpanel">
+              <dl className="attempt-metrics-strip">
+                <div className="attempt-metric-cell">
+                  <dt>Tokens (in / out)</dt>
+                  <dd>
+                    {activeRun.tokens.in.toLocaleString()} / {activeRun.tokens.out.toLocaleString()}
+                  </dd>
+                </div>
+                <div className="attempt-metric-cell">
+                  <dt>Cost and time</dt>
+                  <dd>
+                    {formatUsd(activeRun.costUsd)} ({formatLatency(activeRun.latencyMs)})
+                  </dd>
+                </div>
+                {detChecks.length > 0 ? (
+                  <div className="attempt-metric-cell">
+                    <dt>Code checks</dt>
+                    <dd>
+                      {detPassCount}/{detChecks.length} passed
+                    </dd>
                   </div>
+                ) : (
+                  <div className="attempt-metric-cell">
+                    <dt>Context pack</dt>
+                    <dd>{activeRun.contextPackTokens.toLocaleString()} tok</dd>
+                  </div>
+                )}
+                <div className="attempt-metric-cell">
+                  <dt>Evidence quotes</dt>
+                  <dd>
+                    {quoteChecks.length > 0
+                      ? `${quotePassCount}/${quoteChecks.length} verbatim`
+                      : detChecks.length > 0 && activeRun.status === 'done'
+                        ? 'Code verified'
+                        : 'Pending'}
+                  </dd>
+                </div>
+              </dl>
 
-                  <dl className="attempt-metrics">
-                    <div>
-                      <dt>Pack vs. history</dt>
-                      <dd>
-                        {run.contextPackTokens.toLocaleString()} vs{' '}
-                        {run.rawHistoryTokens.toLocaleString()} tok
-                      </dd>
-                    </div>
-                    <div>
-                      <dt>Tokens (in / out)</dt>
-                      <dd>
-                        {run.tokens.in.toLocaleString()} / {run.tokens.out.toLocaleString()}
-                      </dd>
-                    </div>
-                    <div>
-                      <dt>Cost</dt>
-                      <dd>{formatUsd(run.costUsd)}</dd>
-                    </div>
-                    <div>
-                      <dt>Latency</dt>
-                      <dd>{formatLatency(run.latencyMs)}</dd>
-                    </div>
-                    {detChecks.length > 0 && (
-                      <div>
-                        <dt>Code checks</dt>
-                        <dd>
-                          {detPassCount}/{detChecks.length} passed
-                        </dd>
-                      </div>
-                    )}
-                    <div>
-                      <dt>quotes_exist</dt>
-                      <dd>
-                        {quoteChecks.length > 0
-                          ? `${quotePassCount}/${quoteChecks.length} valid`
-                          : detChecks.length > 0 && run.status === 'done'
-                            ? 'n/a'
-                            : 'pending'}
-                      </dd>
-                    </div>
-                  </dl>
+              {activeRun.attempt > 1 && activeRun.earlierRunsSummary && (
+                <div style={{ marginBottom: '1rem' }}>
+                  <div className="attempt-subhead">Revision summary (&le;300 tokens)</div>
+                  <p className="plan-reason-note">{activeRun.earlierRunsSummary}</p>
+                </div>
+              )}
 
-                  {run.attempt > 1 && run.earlierRunsSummary && (
-                    <div className="attempt-summary-box">
-                      <div className="attempt-subhead">Revision context summary (&le;300 tokens)</div>
-                      <p className="attempt-summary-text">{run.earlierRunsSummary}</p>
-                    </div>
-                  )}
+              {activeRun.toolCalls.length > 0 && (
+                <div>
+                  <div className="attempt-subhead">
+                    Tool activity ({activeRun.toolCalls.length})
+                  </div>
+                  <div className="disclosure-list">
+                    {activeRun.toolCalls.map((call, idx) => (
+                      <details key={`${activeRun.id}-tool-${idx}`} className="disclosure-item">
+                        <summary className="disclosure-summary">
+                          <span className="disclosure-summary-left">
+                            <span className="disclosure-chevron" aria-hidden="true">
+                              ▸
+                            </span>
+                            <span className="disclosure-title-mono">{formatToolTitle(call)}</span>
+                          </span>
+                          {call.latencyMs > 0 && (
+                            <span className="disclosure-meta">{formatLatency(call.latencyMs)}</span>
+                          )}
+                        </summary>
+                        <div className="disclosure-body">
+                          {renderToolCallArgs(call)}
+                          {call.resultSummary && (
+                            <div className="tool-call-result">{call.resultSummary}</div>
+                          )}
+                        </div>
+                      </details>
+                    ))}
+                  </div>
+                </div>
+              )}
 
-                  {run.toolCalls.length > 0 && (
-                    <div className="attempt-tools-box">
-                      <div className="attempt-subhead">
-                        Tool activity ({run.toolCalls.length})
-                      </div>
-                      <ul className="tool-call-list">
-                        {run.toolCalls.map((call, idx) => (
-                          <li key={`${run.id}-tool-${idx}`} className="tool-call-row">
-                            <div className="tool-call-head">
-                              <span className="check-pill check-pill-code">{call.name}</span>
-                              {call.latencyMs > 0 && (
-                                <span className="tool-call-latency">
-                                  {formatLatency(call.latencyMs)}
-                                </span>
-                              )}
-                            </div>
-                            {renderToolCallArgs(call)}
-                            {call.resultSummary && (
-                              <div className="tool-call-result">{call.resultSummary}</div>
-                            )}
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
-
-                  {run.scores.length > 0 && (
-                    <div className="attempt-scores-box">
-                      <div className="attempt-subhead">
-                        Verification scorecard ({passCount}/{run.scores.length} passed)
-                      </div>
-                      <ul className="mini-score-list">
-                        {run.scores.map((score) => {
-                          const isCodeCheck = score.checkType === 'code' || Boolean(score.checkFn);
-                          return (
-                            <li key={score.id} className="mini-score-row">
+              {activeRun.scores.length > 0 && (
+                <div>
+                  <div className="attempt-subhead">
+                    Verification results ({passCount}/{activeRun.scores.length} passed)
+                  </div>
+                  <div className="scorecard-list">
+                    {activeRun.scores.map((score) => {
+                      const isCodeCheck = score.checkType === 'code' || Boolean(score.checkFn);
+                      return (
+                        <div
+                          key={score.id}
+                          className={`scorecard-row${score.pass ? '' : ' scorecard-row-fail'}`}
+                        >
+                          <div className="scorecard-row-top">
+                            <div className="scorecard-criterion-wrap">
                               <span className="rubric-id">{score.id}</span>
-                              <span
-                                className={`verdict-pill ${
-                                  score.pass ? 'verdict-pill-pass' : 'verdict-pill-revise'
-                                }`}
-                              >
-                                {score.pass ? 'pass' : 'fail'}
+                              <span className="scorecard-criterion">
+                                {score.fix ? `Fix: ${score.fix}` : score.evidence}
                               </span>
+                            </div>
+                            <div className="scorecard-badges">
                               {isCodeCheck ? (
                                 <span
-                                  className={`quote-pill ${
-                                    score.pass ? 'quote-pill-ok' : 'quote-pill-bad'
-                                  }`}
+                                  className={`check-pill ${score.pass ? 'check-pill-code' : 'verdict-tag-fail'}`}
                                 >
-                                  code: {score.checkFn ?? 'check'}
+                                  {score.checkFn ?? 'code check'}
                                 </span>
                               ) : (
                                 <span
-                                  className={`quote-pill ${
-                                    score.quoteValid === false ? 'quote-pill-bad' : 'quote-pill-ok'
+                                  className={`verdict-tag ${
+                                    score.quoteValid === false
+                                      ? 'verdict-tag-fail'
+                                      : 'verdict-tag-pass'
                                   }`}
                                 >
-                                  {score.quoteValid === false ? 'quote missing' : 'quote verified'}
+                                  {score.quoteValid === false ? 'Quote missing' : 'Quote verified'}
                                 </span>
                               )}
-                              <span className="mini-score-detail">
-                                {score.fix ? `Fix: ${score.fix}` : score.evidence}
+                              <span
+                                className={`verdict-tag ${
+                                  score.pass ? 'verdict-tag-pass' : 'verdict-tag-fail'
+                                }`}
+                              >
+                                {score.pass ? 'Pass' : 'Fail'}
                               </span>
-                            </li>
-                          );
-                        })}
-                      </ul>
-                    </div>
-                  )}
-                </article>
-              );
-            })}
-          </div>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+          </>
         )}
       </div>
 
-      {/* Thought Summaries */}
-      <div className="plan-section">
+      {/* Reasoning Notes */}
+      <div className="stage-section">
         <div className="section-heading-row">
-          <h3 className="section-heading">Thought summaries ({runThoughts.length})</h3>
-          <span className="footer-note">includeThoughts enabled on planner, worker, and verifier</span>
+          <h2 className="section-heading">Reasoning notes ({runThoughts.length})</h2>
+          <span className="footer-note">Model thought summaries from planner, worker, and verifier</span>
         </div>
 
         {runThoughts.length === 0 ? (
-          <p className="empty-note">Thought summaries appear here as each model call completes.</p>
+          <p className="empty-note">Reasoning summaries appear here as each stage completes.</p>
         ) : (
-          <div className="trace-thoughts">
-            {runThoughts.map((entry) => (
-              <div key={entry.id} className="thought-entry">
-                <div className="thought-stage">
-                  {entry.stage}
-                  {entry.attempt > 0 ? ` · attempt ${entry.attempt}` : ''}
+          <div className="disclosure-list">
+            {runThoughts.map((entry, idx) => (
+              <details
+                key={entry.id}
+                className="disclosure-item"
+                open={idx === runThoughts.length - 1}
+              >
+                <summary className="disclosure-summary">
+                  <span className="disclosure-summary-left">
+                    <span className="disclosure-chevron" aria-hidden="true">
+                      ▸
+                    </span>
+                    <span className="thought-stage" style={{ marginBottom: 0 }}>
+                      {entry.stage}
+                      {entry.attempt > 0 ? ` (attempt ${entry.attempt})` : ''}
+                    </span>
+                  </span>
+                </summary>
+                <div className="disclosure-body">
+                  <p className="thought-body">
+                    {entry.summary.trim()
+                      ? entry.summary
+                      : 'No thought summary returned for this step.'}
+                  </p>
                 </div>
-                <p className="thought-body">
-                  {entry.summary.trim()
-                    ? entry.summary
-                    : '(Empty thought summary returned for this turn — handled cleanly.)'}
-                </p>
-              </div>
+              </details>
             ))}
           </div>
         )}
       </div>
 
       <div className="stage-footer">
-        <span className="footer-note">
-          Live updates arrive directly from Firestore (`checklist`, `runs`, `thoughts`).
-        </span>
+        <span className="footer-note">Progress updates automatically as each step finishes.</span>
         <div className="footer-actions">
           {task.status === 'failed' && (
             <button type="button" className="btn" onClick={onBackToPlan}>
@@ -386,7 +461,7 @@ export function RunTracePanel({
           )}
           {(task.status === 'done' || runs.some((r) => r.outputText.length > 0)) && (
             <button type="button" className="btn btn-primary" onClick={onViewDeliver}>
-              View deliverable &amp; scorecard →
+              View deliverable
             </button>
           )}
         </div>

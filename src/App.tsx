@@ -35,12 +35,14 @@ import type {
   ChecklistStatus,
   ClarifyingAnswer,
   ClarifyingQuestion,
+  CoachModeDecision,
   CodeCheckResult,
   ComparePublicSlot,
   CompareRevealInfo,
   CompareSlotMetrics,
   CompareStatus,
   CompareVariant,
+  DecisionSource,
   ExecutionPlan,
   PipelineStage,
   RecordedThinkingLevel,
@@ -63,6 +65,50 @@ function timestampToMs(value: unknown): number {
   return 0;
 }
 
+function mapDecisionSource(raw: unknown): DecisionSource | undefined {
+  if (raw === 'decisions' || raw === 'neon' || raw === 'neon-fallback') return raw;
+  return undefined;
+}
+
+function mapNumberRecord(raw: unknown): Record<string, number> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const out: Record<string, number> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof v === 'number' && Number.isFinite(v)) out[k] = v;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function mapThinkingProbabilities(raw: unknown): Record<WorkerThinkingLevel, number> | undefined {
+  const rec = mapNumberRecord(raw);
+  if (!rec) return undefined;
+  return {
+    low: rec.low ?? 0,
+    medium: rec.medium ?? 0,
+    high: rec.high ?? 0,
+    xhigh: rec.xhigh ?? 0,
+  };
+}
+
+function mapCoachModeDecision(raw: unknown): CoachModeDecision | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  const source = mapDecisionSource(obj.source);
+  if (!source) return null;
+  return {
+    source,
+    model: typeof obj.model === 'string' ? obj.model : '',
+    isGraded: Boolean(obj.isGraded),
+    noul: typeof obj.noul === 'number' && Number.isFinite(obj.noul) ? obj.noul : undefined,
+    confidence:
+      typeof obj.confidence === 'number' && Number.isFinite(obj.confidence)
+        ? obj.confidence
+        : undefined,
+    threshold: typeof obj.threshold === 'number' && Number.isFinite(obj.threshold) ? obj.threshold : 0.7,
+    error: typeof obj.error === 'string' ? obj.error : null,
+  };
+}
+
 function mapPlan(raw: unknown): ExecutionPlan | null {
   if (!raw || typeof raw !== 'object') return null;
   const obj = raw as Record<string, unknown>;
@@ -75,6 +121,12 @@ function mapPlan(raw: unknown): ExecutionPlan | null {
           name: typeof s.name === 'string' ? s.name : '',
           reason: typeof s.reason === 'string' ? s.reason : '',
           enabled: s.enabled !== false,
+          confidence:
+            typeof s.confidence === 'number' && Number.isFinite(s.confidence)
+              ? s.confidence
+              : undefined,
+          noul: typeof s.noul === 'number' && Number.isFinite(s.noul) ? s.noul : undefined,
+          decisionSource: mapDecisionSource(s.decisionSource),
         }))
         .filter((s) => s.name.length > 0)
     : [];
@@ -86,6 +138,12 @@ function mapPlan(raw: unknown): ExecutionPlan | null {
           name: (typeof t.name === 'string' ? t.name : 'google_search') as BlueprintToolName,
           reason: typeof t.reason === 'string' ? t.reason : '',
           enabled: t.enabled !== false,
+          confidence:
+            typeof t.confidence === 'number' && Number.isFinite(t.confidence)
+              ? t.confidence
+              : undefined,
+          noul: typeof t.noul === 'number' && Number.isFinite(t.noul) ? t.noul : undefined,
+          decisionSource: mapDecisionSource(t.decisionSource),
         }))
     : [];
 
@@ -99,10 +157,21 @@ function mapPlan(raw: unknown): ExecutionPlan | null {
         ? rawWorker.thinking
         : 'medium') as WorkerThinkingLevel,
       reason: typeof rawWorker.reason === 'string' ? rawWorker.reason : '',
+      thinkingConfidence:
+        typeof rawWorker.thinkingConfidence === 'number' &&
+        Number.isFinite(rawWorker.thinkingConfidence)
+          ? rawWorker.thinkingConfidence
+          : undefined,
+      thinkingProbabilities: mapThinkingProbabilities(rawWorker.thinkingProbabilities),
+      decisionSource: mapDecisionSource(rawWorker.decisionSource),
     },
     worker_prompt: typeof obj.worker_prompt === 'string' ? obj.worker_prompt : '',
     output_format: typeof obj.output_format === 'string' ? obj.output_format : 'markdown',
     est_tokens: typeof obj.est_tokens === 'number' ? obj.est_tokens : 0,
+    routingSource: mapDecisionSource(obj.routingSource),
+    routingModel: typeof obj.routingModel === 'string' ? obj.routingModel : undefined,
+    routingFallbackError:
+      typeof obj.routingFallbackError === 'string' ? obj.routingFallbackError : null,
   };
 }
 
@@ -119,6 +188,16 @@ function mapScoresList(raw: unknown): VerifierScore[] {
       verifierPass: typeof item.verifierPass === 'boolean' ? item.verifierPass : undefined,
       checkType: item.checkType === 'code' ? 'code' : item.checkType === 'llm' ? 'llm' : undefined,
       checkFn: typeof item.checkFn === 'string' ? item.checkFn : null,
+      decisionScore:
+        typeof item.decisionScore === 'number' && Number.isFinite(item.decisionScore)
+          ? item.decisionScore
+          : undefined,
+      decisionConfidence:
+        typeof item.decisionConfidence === 'number' && Number.isFinite(item.decisionConfidence)
+          ? item.decisionConfidence
+          : undefined,
+      decisionLabel: typeof item.decisionLabel === 'string' ? item.decisionLabel : undefined,
+      decisionProbabilities: mapNumberRecord(item.decisionProbabilities),
     }));
 }
 
@@ -211,6 +290,9 @@ function mapComparison(raw: unknown): TaskComparisonState | null {
       ? (obj.baselineTools.filter((t): t is string => typeof t === 'string') as BlueprintToolName[])
       : [],
     graderModel: typeof obj.graderModel === 'string' ? obj.graderModel : '',
+    graderSource: mapDecisionSource(obj.graderSource),
+    graderFallbackError:
+      typeof obj.graderFallbackError === 'string' ? obj.graderFallbackError : null,
     graderTokensIn: typeof obj.graderTokensIn === 'number' ? obj.graderTokensIn : 0,
     graderTokensOut: typeof obj.graderTokensOut === 'number' ? obj.graderTokensOut : 0,
     graderCostUsd: typeof obj.graderCostUsd === 'number' ? obj.graderCostUsd : 0,
@@ -284,6 +366,7 @@ function mapTaskDoc(id: string, data: DocumentData): TaskRecord {
     brief,
     rubric,
     assessmentDetected: Boolean(data.assessmentDetected),
+    coachModeDecision: mapCoachModeDecision(data.coachModeDecision),
     plan: mapPlan(data.plan),
     latestRunId: typeof data.latestRunId === 'string' ? data.latestRunId : null,
     currentAttempt: typeof data.currentAttempt === 'number' ? data.currentAttempt : 0,
@@ -403,7 +486,42 @@ export function App() {
   const [viewStage, setViewStage] = useState<PipelineStage>('intake');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [recentOpen, setRecentOpen] = useState(false);
+  const [theme, setTheme] = useState<'light' | 'dark'>(() => {
+    if (typeof document !== 'undefined' && document.documentElement.dataset.theme === 'dark') {
+      return 'dark';
+    }
+    return 'light';
+  });
   const prevStatusRef = useRef<TaskStatus | null>(null);
+  const recentRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    try {
+      localStorage.setItem('brief-theme', theme);
+    } catch {
+      // Ignore storage errors in private browsing contexts
+    }
+  }, [theme]);
+
+  useEffect(() => {
+    if (!recentOpen) return;
+    function handlePointerDown(e: MouseEvent) {
+      if (recentRef.current && !recentRef.current.contains(e.target as Node)) {
+        setRecentOpen(false);
+      }
+    }
+    function handleKeyDown(e: KeyboardEvent) {
+      if (e.key === 'Escape') setRecentOpen(false);
+    }
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [recentOpen]);
 
   // Anonymous Firebase sign-in
   useEffect(() => {
@@ -659,46 +777,161 @@ export function App() {
   }
 
   const effectiveStage: PipelineStage = activeTask ? viewStage : 'intake';
+  const isCompare = effectiveStage === 'compare';
 
   return (
     <div className="app-shell">
+      <a href="#main-content" className="skip-link">
+        Skip to workspace
+      </a>
+
       <header className="topbar">
         <div className="topbar-inner">
-          <div className="brand-group">
-            <h1 className="brand-name">Brief</h1>
-            <span className="brand-tagline">Specify and verify before running</span>
+          <div className="topbar-left">
+            <button
+              type="button"
+              className="brand-btn"
+              onClick={handleStartNew}
+              title="Start a new brief"
+            >
+              <svg
+                className="brand-mark"
+                width="16"
+                height="16"
+                viewBox="0 0 16 16"
+                fill="none"
+                aria-hidden="true"
+              >
+                <rect
+                  x="2"
+                  y="1.5"
+                  width="12"
+                  height="13"
+                  rx="2"
+                  stroke="currentColor"
+                  strokeWidth="1.25"
+                />
+                <path
+                  d="M5 5.5H11M5 8.25H11M5 11H8.5"
+                  stroke="currentColor"
+                  strokeWidth="1.2"
+                  strokeLinecap="round"
+                />
+              </svg>
+              <span className="brand-name">Brief</span>
+            </button>
+            <span className="topbar-divider" aria-hidden="true" />
+            <div className="recent-popover-wrap" ref={recentRef}>
+              <button
+                type="button"
+                className="recent-trigger"
+                aria-expanded={recentOpen}
+                aria-haspopup="true"
+                onClick={() => setRecentOpen((open) => !open)}
+              >
+                <span>Recent briefs</span>
+                <span className="recent-count">{tasks.length}</span>
+                <span className="recent-chevron" aria-hidden="true">
+                  ▾
+                </span>
+              </button>
+
+              {recentOpen && (
+                <div className="recent-popover" role="region" aria-label="Recent briefs">
+                  <div className="recent-popover-head">
+                    <span>Session briefs</span>
+                    <span>{tasks.length}</span>
+                  </div>
+                  {tasks.length === 0 ? (
+                    <p className="empty-note" style={{ padding: '0.45rem 0.55rem' }}>
+                      No saved briefs yet for this session.
+                    </p>
+                  ) : (
+                    <ul className="task-history">
+                      {tasks.map((item) => {
+                        const active = activeTask?.id === item.id;
+                        return (
+                          <li key={item.id}>
+                            <button
+                              type="button"
+                              className={`task-history-btn${active ? ' task-history-btn-active' : ''}`}
+                              onClick={() => {
+                                handleSelectTask(item.id);
+                                setRecentOpen(false);
+                              }}
+                            >
+                              <span className="task-history-title">{item.title}</span>
+                              <span className="task-history-meta">{item.status}</span>
+                            </button>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
+
+          <div className="topbar-center">
+            <StageStepper
+              activeStage={effectiveStage}
+              task={activeTask}
+              runs={runs}
+              onSelectStage={(stage) => {
+                setError(null);
+                setViewStage(stage);
+              }}
+            />
+          </div>
+
           <div className="topbar-actions">
             {activeTask && (
               <button type="button" className="btn btn-small" onClick={handleStartNew}>
                 New brief
               </button>
             )}
-            <span className="uid-chip" title="Anonymous Firebase UID">
-              uid: {user ? user.uid : authError ? 'auth error' : 'signing in...'}
-            </span>
+            <button
+              type="button"
+              className="theme-toggle-btn"
+              aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+              title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+              onClick={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
+            >
+              {theme === 'dark' ? (
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <circle cx="8" cy="8" r="3.25" stroke="currentColor" strokeWidth="1.3" />
+                  <path
+                    d="M8 1.5V3M8 13V14.5M1.5 8H3M13 8H14.5M3.4 3.4L4.45 4.45M11.55 11.55L12.6 12.6M12.6 3.4L11.55 4.45M4.45 11.55L3.4 12.6"
+                    stroke="currentColor"
+                    strokeWidth="1.25"
+                    strokeLinecap="round"
+                  />
+                </svg>
+              ) : (
+                <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <path
+                    d="M13.2 9.9A5.5 5.5 0 0 1 6.1 2.8a5.5 5.5 0 1 0 7.1 7.1Z"
+                    stroke="currentColor"
+                    strokeWidth="1.3"
+                    strokeLinejoin="round"
+                  />
+                </svg>
+              )}
+            </button>
           </div>
         </div>
       </header>
 
-      <StageStepper
-        activeStage={effectiveStage}
-        task={activeTask}
-        runs={runs}
-        onSelectStage={(stage) => {
-          setError(null);
-          setViewStage(stage);
-        }}
-      />
-
       <main
-        className={`workspace-grid${effectiveStage === 'compare' ? ' workspace-grid-compare' : ''}`}
+        id="main-content"
+        className={`workspace-grid${isCompare ? ' workspace-grid-wide' : ''}`}
       >
-        <div>
+        <div className="workspace-main">
           {authError && (
             <div className="banner banner-error" role="alert">
-              Firebase sign-in failed: {authError}. Check src/firebaseConfig.ts and ensure Anonymous
-              Authentication is enabled.
+              Sign-in failed: {authError}. Check your Firebase configuration and ensure anonymous
+              sign-in is enabled.
             </div>
           )}
 
@@ -785,19 +1018,22 @@ export function App() {
               <div className="progress-bar">
                 <div className="progress-bar-fill" />
               </div>
-              <p className="empty-note">Loading brief from Firestore...</p>
+              <p className="empty-note">Loading brief...</p>
             </section>
           )}
         </div>
 
-        <TraceRail
-          task={activeTask}
-          checklist={checklist}
-          runs={runs}
-          thoughts={thoughts}
-          tasks={tasks}
-          onSelectTask={handleSelectTask}
-        />
+        {!isCompare && (
+          <TraceRail
+            task={activeTask}
+            activeStage={effectiveStage}
+            checklist={checklist}
+            runs={runs}
+            thoughts={thoughts}
+            uid={user?.uid ?? null}
+            authError={authError}
+          />
+        )}
       </main>
     </div>
   );

@@ -34,16 +34,34 @@ export type WorkerThinkingLevel = 'low' | 'medium' | 'high' | 'xhigh';
 export type RecordedThinkingLevel = WorkerThinkingLevel | 'high (fallback)';
 export type BlueprintToolName = 'google_search' | 'url_context' | 'code_execution' | 'ntumods';
 
+export type DecisionSource = 'decisions' | 'neon' | 'neon-fallback';
+
+export interface CoachModeDecision {
+  source: DecisionSource;
+  model: string;
+  isGraded: boolean;
+  noul?: number;
+  confidence?: number;
+  threshold: number;
+  error?: string | null;
+}
+
 export interface PlanSkillSelection {
   name: string;
   reason: string;
   enabled?: boolean;
+  confidence?: number;
+  noul?: number;
+  decisionSource?: DecisionSource;
 }
 
 export interface PlanToolSelection {
   name: BlueprintToolName;
   reason: string;
   enabled?: boolean;
+  confidence?: number;
+  noul?: number;
+  decisionSource?: DecisionSource;
 }
 
 export interface PlanWorkerConfig {
@@ -51,6 +69,9 @@ export interface PlanWorkerConfig {
   model: string;
   thinking: WorkerThinkingLevel;
   reason: string;
+  thinkingConfidence?: number;
+  thinkingProbabilities?: Record<WorkerThinkingLevel, number>;
+  decisionSource?: DecisionSource;
 }
 
 export interface ExecutionPlan {
@@ -60,6 +81,9 @@ export interface ExecutionPlan {
   worker_prompt: string;
   output_format: string;
   est_tokens: number;
+  routingSource?: DecisionSource;
+  routingModel?: string;
+  routingFallbackError?: string | null;
 }
 
 export interface VerifierScore {
@@ -71,6 +95,10 @@ export interface VerifierScore {
   verifierPass?: boolean;
   checkType?: CheckType;
   checkFn?: string | null;
+  decisionScore?: number;
+  decisionConfidence?: number;
+  decisionLabel?: string;
+  decisionProbabilities?: Record<string, number>;
 }
 
 export interface ExamPlanBlock {
@@ -240,6 +268,8 @@ export interface TaskComparisonState {
   baselineThinking: RecordedThinkingLevel;
   baselineTools: BlueprintToolName[];
   graderModel: string;
+  graderSource?: DecisionSource;
+  graderFallbackError?: string | null;
   graderTokensIn: number;
   graderTokensOut: number;
   graderCostUsd: number;
@@ -265,6 +295,7 @@ export interface TaskRecord {
   brief: BriefDetails;
   rubric: RubricItem[];
   assessmentDetected: boolean;
+  coachModeDecision: CoachModeDecision | null;
   plan: ExecutionPlan | null;
   latestRunId: string | null;
   currentAttempt: number;

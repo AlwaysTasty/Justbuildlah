@@ -41,9 +41,9 @@ export function DeliverPanel({
       <section className="stage-sheet" aria-labelledby="deliver-heading">
         <div className="stage-header">
           <div>
-            <h2 id="deliver-heading" className="stage-title">
-              Deliverable &amp; scorecard
-            </h2>
+            <h1 id="deliver-heading" className="stage-title">
+              Deliverable
+            </h1>
             <p className="stage-subtitle">Run the plan first to generate a verified deliverable.</p>
           </div>
         </div>
@@ -103,14 +103,14 @@ export function DeliverPanel({
     >
       <div className="stage-header">
         <div>
-          <h2 id="deliver-heading" className="stage-title">
-            Deliverable &amp; verification scorecard
-          </h2>
+          <h1 id="deliver-heading" className="stage-title">
+            {task.title || 'Deliverable'}
+          </h1>
           <p className="stage-subtitle">
             {allPassed
-              ? `Verified in an independent session on attempt ${activeRun.attempt}. Every evidence quote passed quotes_exist.`
+              ? `Verified in an independent session on attempt ${activeRun.attempt}. Every evidence quote matched verbatim.`
               : task.revisionLimitReached
-                ? `Showing final attempt (${activeRun.attempt}/${runs.length}) after exhausting the 2-revision cap.`
+                ? `Showing final attempt (${activeRun.attempt} of ${runs.length}) after reaching the 2-revision limit.`
                 : `Inspecting attempt ${activeRun.attempt} of ${runs.length}.`}
           </p>
         </div>
@@ -121,171 +121,182 @@ export function DeliverPanel({
         </span>
       </div>
 
-      {/* Scorecard Summary Strip */}
-      <div className="scorecard-summary-grid">
-        <div className="scorecard-kpi">
+      {/* Compact Verification Summary Strip */}
+      <div className="deliver-summary-strip">
+        <div className="deliver-kpi">
           <span className="plan-kv-label">Verdict</span>
-          <span className={`scorecard-kpi-value ${allPassed ? 'text-pass' : 'text-warn'}`}>
-            {allPassed ? 'PASS' : 'REVISE NEEDED'}
+          <span className={`deliver-kpi-value ${allPassed ? 'text-pass' : 'text-warn'}`}>
+            {allPassed ? 'Passed' : 'Needs revision'}
           </span>
         </div>
         {detCodeChecks.length > 0 ? (
-          <div className="scorecard-kpi">
+          <div className="deliver-kpi">
             <span className="plan-kv-label">Code checks</span>
             <span
-              className={`scorecard-kpi-value ${detCodePassed === detCodeChecks.length ? 'text-pass' : 'text-warn'}`}
+              className={`deliver-kpi-value ${detCodePassed === detCodeChecks.length ? 'text-pass' : 'text-warn'}`}
             >
               {detCodePassed}/{detCodeChecks.length} passed
             </span>
           </div>
         ) : (
-          <div className="scorecard-kpi">
-            <span className="plan-kv-label">quotes_exist</span>
-            <span className="scorecard-kpi-value">
+          <div className="deliver-kpi">
+            <span className="plan-kv-label">Evidence quotes</span>
+            <span className="deliver-kpi-value">
               {validQuotes}/{quoteChecks.length} verbatim
             </span>
           </div>
         )}
-        <div className="scorecard-kpi">
+        <div className="deliver-kpi">
           <span className="plan-kv-label">Attempts</span>
-          <span className="scorecard-kpi-value">
+          <span className="deliver-kpi-value">
             {runs.length} ({Math.max(0, runs.length - 1)} rev)
           </span>
         </div>
-        <div className="scorecard-kpi">
-          <span className="plan-kv-label">Total cost / time</span>
-          <span className="scorecard-kpi-value">
-            ${task.usage.costUsd.toFixed(4)} · {formatLatency(totalRunLatency)}
+        <div className="deliver-kpi">
+          <span className="plan-kv-label">Cost and time</span>
+          <span className="deliver-kpi-value">
+            ${task.usage.costUsd.toFixed(4)} / {formatLatency(totalRunLatency)}
           </span>
         </div>
       </div>
 
       {/* Attempt Selector if revisions occurred */}
       {runs.length > 1 && (
-        <div className="attempt-tabs" role="tablist" aria-label="Select run attempt">
-          {runs.map((run) => (
-            <button
-              key={run.id}
-              type="button"
-              role="tab"
-              aria-selected={run.attempt === activeRun.attempt}
-              className={`btn btn-small${run.attempt === activeRun.attempt ? ' btn-primary' : ''}`}
-              onClick={() => setSelectedAttempt(run.attempt)}
-            >
-              Attempt {run.attempt} ({run.overall ?? run.status})
-            </button>
-          ))}
+        <div style={{ marginBottom: '1.25rem' }}>
+          <div className="segmented-control" role="tablist" aria-label="Select run attempt">
+            {runs.map((run) => (
+              <button
+                key={run.id}
+                type="button"
+                role="tab"
+                aria-selected={run.attempt === activeRun.attempt}
+                aria-controls="deliver-attempt-panel"
+                className="segmented-btn"
+                onClick={() => setSelectedAttempt(run.attempt)}
+              >
+                Attempt {run.attempt} ({run.overall === 'pass' ? 'passed' : (run.overall ?? run.status)})
+              </button>
+            ))}
+          </div>
         </div>
       )}
 
-      {/* Detailed Rubric Scorecard */}
-      <div className="plan-section">
-        <div className="section-heading-row">
-          <h3 className="section-heading">Verification scorecard</h3>
-          <span className="footer-note">
-            {detCodeChecks.length > 0
-              ? `${detCodePassed}/${detCodeChecks.length} deterministic code check(s) · ${validQuotes}/${quoteChecks.length} LLM quotes_exist verified`
-              : 'Every evidence quote is checked deterministically by quotes_exist'}
-          </span>
+      <div id="deliver-attempt-panel" role="tabpanel">
+        {/* Deliverable First */}
+        <div className="stage-section">
+          <div className="section-heading-row">
+            <h2 className="section-heading">Deliverable</h2>
+            <div className="footer-actions">
+              <button
+                type="button"
+                className="btn btn-small btn-copy-fixed"
+                onClick={() => void handleCopy()}
+              >
+                <span className="btn-label-swap">{copied ? 'Copied' : 'Copy'}</span>
+              </button>
+              <button type="button" className="btn btn-small" onClick={handleDownload}>
+                Download
+              </button>
+            </div>
+          </div>
+          <ExamPlanView outputText={activeRun.outputText} />
         </div>
 
-        <div className="scorecard-list">
-          {activeRun.scores.map((score) => {
-            const rubricRow = rubricById.get(score.id);
-            const isCodeCheck =
-              score.checkType === 'code' ||
-              Boolean(score.checkFn) ||
-              rubricRow?.check.type === 'code';
-            const checkFnName = score.checkFn ?? rubricRow?.check.fn ?? null;
-            return (
-              <div
-                key={score.id}
-                className={`scorecard-row ${score.pass ? 'scorecard-row-pass' : 'scorecard-row-fail'}`}
-              >
-                <div className="scorecard-row-top">
-                  <span className="rubric-id">{score.id}</span>
-                  <div className="scorecard-criterion">
-                    {rubricRow?.criterion ?? `Criterion ${score.id}`}
-                  </div>
-                  <div className="scorecard-badges">
-                    <span className="plan-meta-pill">w={rubricRow?.weight ?? 1}</span>
-                    {isCodeCheck ? (
+        {/* Detailed Rubric Scorecard */}
+        <div className="stage-section">
+          <div className="section-heading-row">
+            <h2 className="section-heading">Verification scorecard</h2>
+            <span className="footer-note">
+              {detCodeChecks.length > 0
+                ? `${detCodePassed}/${detCodeChecks.length} code checks, ${validQuotes}/${quoteChecks.length} quotes verified`
+                : 'Every evidence quote is verified verbatim against the output'}
+            </span>
+          </div>
+
+          <div className="scorecard-list">
+            {activeRun.scores.map((score) => {
+              const rubricRow = rubricById.get(score.id);
+              const isCodeCheck =
+                score.checkType === 'code' ||
+                Boolean(score.checkFn) ||
+                rubricRow?.check.type === 'code';
+              const checkFnName = score.checkFn ?? rubricRow?.check.fn ?? null;
+              return (
+                <div
+                  key={score.id}
+                  className={`scorecard-row${score.pass ? '' : ' scorecard-row-fail'}`}
+                >
+                  <div className="scorecard-row-top">
+                    <div className="scorecard-criterion-wrap">
+                      <span className="rubric-id">{score.id}</span>
+                      <div className="scorecard-criterion">
+                        {rubricRow?.criterion ?? `Criterion ${score.id}`}
+                      </div>
+                    </div>
+                    <div className="scorecard-badges">
+                      <span className="meta-tag">w={rubricRow?.weight ?? 1}</span>
+                      {isCodeCheck ? (
+                        <span
+                          className={`check-pill ${score.pass ? 'check-pill-code' : 'verdict-tag-fail'}`}
+                        >
+                          {checkFnName ?? 'code check'}
+                        </span>
+                      ) : (
+                        <span
+                          className={`verdict-tag ${
+                            score.quoteValid === false ? 'verdict-tag-fail' : 'verdict-tag-pass'
+                          }`}
+                        >
+                          {score.quoteValid === false ? 'Quote missing' : 'Quote verified'}
+                        </span>
+                      )}
                       <span
-                        className={`quote-pill ${score.pass ? 'quote-pill-ok' : 'quote-pill-bad'}`}
-                      >
-                        code: {checkFnName ?? 'check'} {score.pass ? '✓' : '✗'}
-                      </span>
-                    ) : (
-                      <span
-                        className={`quote-pill ${
-                          score.quoteValid === false ? 'quote-pill-bad' : 'quote-pill-ok'
+                        className={`verdict-tag ${
+                          score.pass ? 'verdict-tag-pass' : 'verdict-tag-fail'
                         }`}
                       >
-                        {score.quoteValid === false ? 'quotes_exist ✗' : 'quotes_exist ✓'}
+                        {score.pass ? 'Pass' : 'Fail'}
                       </span>
-                    )}
-                    <span
-                      className={`verdict-pill ${
-                        score.pass ? 'verdict-pill-pass' : 'verdict-pill-revise'
-                      }`}
-                    >
-                      {score.pass ? 'PASS' : 'FAIL'}
-                    </span>
+                    </div>
                   </div>
+
+                  <blockquote className="scorecard-quote">
+                    {score.evidence
+                      ? isCodeCheck
+                        ? score.evidence
+                        : `“${score.evidence}”`
+                      : 'No evidence quote returned.'}
+                  </blockquote>
+
+                  {score.fix && (
+                    <div className="scorecard-fix">
+                      <strong>Fix note:</strong> {score.fix}
+                    </div>
+                  )}
                 </div>
-
-                <blockquote className="scorecard-quote">
-                  {score.evidence
-                    ? isCodeCheck
-                      ? score.evidence
-                      : `“${score.evidence}”`
-                    : '(No evidence quote returned)'}
-                </blockquote>
-
-                {score.fix && (
-                  <div className="scorecard-fix">
-                    <strong>Fix note:</strong> {score.fix}
-                  </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* Final Deliverable Output */}
-      <div className="plan-section">
-        <div className="section-heading-row">
-          <h3 className="section-heading">Deliverable output</h3>
-          <div className="footer-actions">
-            <button type="button" className="btn btn-small" onClick={() => void handleCopy()}>
-              {copied ? 'Copied' : 'Copy'}
-            </button>
-            <button type="button" className="btn btn-small" onClick={handleDownload}>
-              Download
-            </button>
+              );
+            })}
           </div>
         </div>
-        <ExamPlanView outputText={activeRun.outputText} />
-      </div>
 
-      {/* Your prompt vs. Brief's prompt (§6 step 7 / M3) */}
-      <div className="plan-section">
-        <PromptDiffPanel task={task} activeRun={activeRun} />
+        {/* Your prompt vs. Brief's prompt */}
+        <div className="stage-section">
+          <PromptDiffPanel task={task} activeRun={activeRun} />
+        </div>
       </div>
 
       <div className="stage-footer">
         <span className="footer-note">
-          Attempt {activeRun.attempt}: {activeRun.tokens.in.toLocaleString()} in /{' '}
-          {activeRun.tokens.out.toLocaleString()} out · ${activeRun.costUsd.toFixed(4)} ·{' '}
-          {formatLatency(activeRun.latencyMs)}
+          Attempt {activeRun.attempt}: {activeRun.tokens.in.toLocaleString()} in,{' '}
+          {activeRun.tokens.out.toLocaleString()} out (${activeRun.costUsd.toFixed(4)},{' '}
+          {formatLatency(activeRun.latencyMs)})
         </span>
         <div className="footer-actions">
           <button type="button" className="btn" onClick={onViewTrace}>
-            Inspect run trace
+            View run trace
           </button>
           <button type="button" className="btn btn-primary" onClick={onCompare}>
-            Compare blind (A vs B)
+            Compare blind (A vs. B)
           </button>
           <button type="button" className="btn btn-ghost" onClick={onStartNew}>
             New brief

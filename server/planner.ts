@@ -1,4 +1,10 @@
 import { GoogleGenAI, ThinkingLevel } from '@google/genai';
+import {
+  decideIntakeCoachMode,
+  decidePlanRouting,
+  COACH_MODE_NOUL_THRESHOLD,
+  type PlanRoutingDecisionResult,
+} from './decisions.js';
 import { getGeminiApiKey, type ModelConfig } from './env.js';
 import { estimateCostUsd, normalizeThinkingLevel } from './pricing.js';
 import type { SkillCatalogEntry } from './skills.js';
@@ -7,6 +13,7 @@ import type {
   BriefDetails,
   ClarifyingAnswer,
   ClarifyingQuestion,
+  CoachModeDecision,
   ExecutionPlan,
   PlannerIntakeOutput,
   PlanSkillSelection,
@@ -90,6 +97,12 @@ export interface PlannerCallResult {
   tokensIn: number;
   tokensOut: number;
   rawText: string;
+  coachModeDecision?: CoachModeDecision;
+  decisionsTokensIn?: number;
+  decisionsTokensOut?: number;
+  decisionsCostUsd?: number;
+  decisionsTraceSummary?: string;
+  decisionsFallbackError?: string | null;
 }
 
 function normalizeRubric(raw: unknown): RubricItem[] {
@@ -224,8 +237,66 @@ async function callPlanner(
 export async function runPlannerIntake(
   plannerModel: string,
   request: string,
+  options?: { decisionsEnabled?: boolean },
 ): Promise<PlannerCallResult> {
-  return callPlanner(plannerModel, `User request:\n${request}`);
+  let coachDecision: CoachModeDecision | undefined;
+  let decisionsTokensIn = 0;
+  let decisionsTokensOut = 0;
+  let decisionsCostUsd = 0;
+  let decisionsTraceSummary: string | undefined;
+  let decisionsFallbackError: string | null = null;
+  let extraInstruction: string | undefined;
+
+  if (options?.decisionsEnabled) {
+    try {
+      const dec = await decideIntakeCoachMode(request);
+      decisionsTokensIn = dec.tokensIn;
+      decisionsTokensOut = dec.tokensOut;
+      decisionsCostUsd = dec.costUsd;
+      coachDecision = {
+        source: 'decisions',
+        model: dec.model,
+        isGraded: dec.isGraded,
+        noul: dec.noul,
+        confidence: dec.confidence,
+        threshold: dec.threshold,
+        error: null,
+      };
+      decisionsTraceSummary = `Decisions (${dec.model}) is_graded noul=${(dec.noul * 100).toFixed(1)}% (conf ${(dec.confidence * 100).toFixed(1)}%, threshold ${(dec.threshold * 100).toFixed(0)}%) -> coach mode ${dec.isGraded ? 'ENABLED' : 'off'} (${dec.latencyMs}ms, ${dec.tokensIn} tok).`;
+      if (dec.isGraded) {
+        extraInstruction =
+          'Integrity guardrail (Coach Mode active via Decisions is_graded >= 0.7): treat this as a graded assessment. Set assessment_detected to true and draft the brief and rubric strictly for coaching, guidance, study structure, and feedback on the student\'s own draft—never producing a final submission.';
+      }
+    } catch (err) {
+      decisionsFallbackError = err instanceof Error ? err.message : String(err);
+      console.warn('[decisions] Intake is_graded failed, falling back to Neon:', decisionsFallbackError);
+      decisionsTraceSummary = `Decisions API error on Intake is_graded — fell back to Neon (${plannerModel}): ${decisionsFallbackError}`;
+    }
+  }
+
+  const plannerRes = await callPlanner(plannerModel, `User request:\n${request}`, extraInstruction);
+
+  if (coachDecision && coachDecision.source === 'decisions') {
+    plannerRes.output.assessment_detected = coachDecision.isGraded;
+  } else {
+    coachDecision = {
+      source: decisionsFallbackError ? 'neon-fallback' : 'neon',
+      model: plannerModel,
+      isGraded: plannerRes.output.assessment_detected,
+      threshold: COACH_MODE_NOUL_THRESHOLD,
+      error: decisionsFallbackError,
+    };
+  }
+
+  return {
+    ...plannerRes,
+    coachModeDecision: coachDecision,
+    decisionsTokensIn,
+    decisionsTokensOut,
+    decisionsCostUsd,
+    decisionsTraceSummary,
+    decisionsFallbackError,
+  };
 }
 
 export async function runPlannerAnswer(
@@ -319,6 +390,11 @@ export interface PlannerPlanResult {
   costUsd: number;
   latencyMs: number;
   rawText: string;
+  decisionsTokensIn: number;
+  decisionsTokensOut: number;
+  decisionsCostUsd: number;
+  decisionsTraceSummary?: string;
+  decisionsFallbackError?: string | null;
 }
 
 function normalizeExecutionPlan(
@@ -327,54 +403,110 @@ function normalizeExecutionPlan(
   skillCatalog: SkillCatalogEntry[],
   brief: BriefDetails,
   rubric: RubricItem[],
+  routingDecision: PlanRoutingDecisionResult | null,
+  routingFallbackError: string | null,
 ): ExecutionPlan {
   const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
   const validSkillNames = new Set(skillCatalog.map((s) => s.name));
 
-  const seenSkills = new Set<string>();
-  const skills: PlanSkillSelection[] = Array.isArray(obj.skills)
-    ? obj.skills
-        .map((item): PlanSkillSelection | null => {
-          if (!item || typeof item !== 'object') return null;
-          const rec = item as Record<string, unknown>;
-          const name = typeof rec.name === 'string' ? rec.name.trim() : '';
-          const reason = typeof rec.reason === 'string' ? rec.reason.trim() : '';
-          if (!name || !validSkillNames.has(name) || seenSkills.has(name)) return null;
-          seenSkills.add(name);
-          return {
-            name,
-            reason: reason || 'Selected by planner for this brief.',
-            enabled: true,
-          };
-        })
-        .filter((s): s is PlanSkillSelection => s !== null)
-        .slice(0, 3)
-    : [];
+  // Collect planner-written reasons keyed by skill/tool name.
+  const plannerSkillReasons = new Map<string, string>();
+  const plannerSkillsList: PlanSkillSelection[] = [];
+  const seenPlannerSkills = new Set<string>();
+  if (Array.isArray(obj.skills)) {
+    for (const item of obj.skills) {
+      if (!item || typeof item !== 'object') continue;
+      const rec = item as Record<string, unknown>;
+      const name = typeof rec.name === 'string' ? rec.name.trim() : '';
+      const reason = typeof rec.reason === 'string' ? rec.reason.trim() : '';
+      if (!name || !validSkillNames.has(name) || seenPlannerSkills.has(name)) continue;
+      seenPlannerSkills.add(name);
+      if (reason) plannerSkillReasons.set(name, reason);
+      plannerSkillsList.push({
+        name,
+        reason: reason || 'Selected by planner for this brief.',
+        enabled: true,
+        decisionSource: routingFallbackError ? 'neon-fallback' : 'neon',
+      });
+    }
+  }
 
-  const seenTools = new Set<BlueprintToolName>();
-  const tools: PlanToolSelection[] = Array.isArray(obj.tools)
-    ? obj.tools
-        .map((item): PlanToolSelection | null => {
-          if (!item || typeof item !== 'object') return null;
-          const rec = item as Record<string, unknown>;
-          const rawName = typeof rec.name === 'string' ? rec.name.trim() : '';
-          const reason = typeof rec.reason === 'string' ? rec.reason.trim() : '';
-          if (!VALID_TOOLS.has(rawName as BlueprintToolName)) return null;
-          const name = rawName as BlueprintToolName;
-          if (seenTools.has(name)) return null;
-          seenTools.add(name);
-          return {
-            name,
-            reason: reason || 'Recommended by planner.',
-            enabled: true,
-          };
-        })
-        .filter((t): t is PlanToolSelection => t !== null)
-    : [];
+  const plannerToolReasons = new Map<BlueprintToolName, string>();
+  const plannerToolsList: PlanToolSelection[] = [];
+  const seenPlannerTools = new Set<BlueprintToolName>();
+  if (Array.isArray(obj.tools)) {
+    for (const item of obj.tools) {
+      if (!item || typeof item !== 'object') continue;
+      const rec = item as Record<string, unknown>;
+      const rawName = typeof rec.name === 'string' ? rec.name.trim() : '';
+      const reason = typeof rec.reason === 'string' ? rec.reason.trim() : '';
+      if (!VALID_TOOLS.has(rawName as BlueprintToolName)) continue;
+      const name = rawName as BlueprintToolName;
+      if (seenPlannerTools.has(name)) continue;
+      seenPlannerTools.add(name);
+      if (reason) plannerToolReasons.set(name, reason);
+      plannerToolsList.push({
+        name,
+        reason: reason || 'Recommended by planner.',
+        enabled: true,
+        decisionSource: routingFallbackError ? 'neon-fallback' : 'neon',
+      });
+    }
+  }
+
+  let skills: PlanSkillSelection[];
+  let tools: PlanToolSelection[];
+
+  if (routingDecision) {
+    skills = [...routingDecision.skills]
+      .sort((a, b) => Number(b.selected) - Number(a.selected) || b.noul - a.noul)
+      .map((item) => {
+        const plannerReason = plannerSkillReasons.get(item.name);
+        const pct = Math.round(item.noul * 100);
+        const confPct = Math.round(item.confidence * 100);
+        return {
+          name: item.name,
+          enabled: item.selected,
+          confidence: item.confidence,
+          noul: item.noul,
+          decisionSource: 'decisions' as const,
+          reason:
+            plannerReason ||
+            (item.selected
+              ? `Routed by Decisions API (P(use)=${pct}%, confidence ${confPct}%).`
+              : `Not selected by Decisions API (P(use)=${pct}%, confidence ${confPct}%).`),
+        };
+      });
+
+    tools = [...routingDecision.tools]
+      .sort((a, b) => Number(b.selected) - Number(a.selected) || b.noul - a.noul)
+      .map((item) => {
+        const plannerReason = plannerToolReasons.get(item.name);
+        const pct = Math.round(item.noul * 100);
+        const confPct = Math.round(item.confidence * 100);
+        return {
+          name: item.name,
+          enabled: item.selected,
+          confidence: item.confidence,
+          noul: item.noul,
+          decisionSource: 'decisions' as const,
+          reason:
+            plannerReason ||
+            (item.selected
+              ? `Routed by Decisions API (P(use)=${pct}%, confidence ${confPct}%).`
+              : `Not selected by Decisions API (P(use)=${pct}%, confidence ${confPct}%).`),
+        };
+      });
+  } else {
+    skills = plannerSkillsList.slice(0, 3);
+    tools = plannerToolsList;
+  }
 
   const rawWorker =
     obj.worker && typeof obj.worker === 'object' ? (obj.worker as Record<string, unknown>) : {};
-  const thinking = normalizeThinkingLevel(rawWorker.thinking);
+  const thinking = routingDecision
+    ? routingDecision.thinking
+    : normalizeThinkingLevel(rawWorker.thinking);
   const workerReason =
     typeof rawWorker.reason === 'string' && rawWorker.reason.trim().length > 0
       ? rawWorker.reason.trim()
@@ -386,7 +518,7 @@ function normalizeExecutionPlan(
       : `Produce the requested deliverable (${brief.deliverable}) to achieve: ${brief.objective}`;
 
   const isExamPrepBrief =
-    skills.some((s) => s.name === 'exam-prep-planning') ||
+    skills.some((s) => s.name === 'exam-prep-planning' && s.enabled !== false) ||
     rubric.some(
       (r) =>
         r.check.type === 'code' &&
@@ -396,14 +528,22 @@ function normalizeExecutionPlan(
           r.check.fn === 'all_modules_covered'),
     );
 
-  // Ensure exam-prep tasks always include ntumods tool and §11 JSON output format.
-  if (isExamPrepBrief && !seenTools.has('ntumods')) {
-    tools.unshift({
-      name: 'ntumods',
-      reason: 'Fetch real NTU exam dates and module metadata from the NTUMods MCP server.',
-      enabled: true,
-    });
-    seenTools.add('ntumods');
+  // Ensure exam-prep tasks always have ntumods enabled and §11 JSON output format.
+  if (isExamPrepBrief) {
+    const existingNtu = tools.find((t) => t.name === 'ntumods');
+    if (existingNtu) {
+      if (existingNtu.enabled === false) {
+        existingNtu.enabled = true;
+        existingNtu.reason = `${existingNtu.reason} Auto-enabled for exam-prep rubric verification.`;
+      }
+    } else {
+      tools.unshift({
+        name: 'ntumods',
+        reason: 'Fetch real NTU exam dates and module metadata from the NTUMods MCP server.',
+        enabled: true,
+        decisionSource: routingFallbackError ? 'neon-fallback' : 'neon',
+      });
+    }
   }
 
   let outputFormat =
@@ -428,10 +568,26 @@ function normalizeExecutionPlan(
       model: models.worker,
       thinking,
       reason: workerReason,
+      ...(routingDecision
+        ? {
+            thinkingConfidence: routingDecision.thinkingConfidence,
+            thinkingProbabilities: routingDecision.thinkingProbabilities,
+            decisionSource: 'decisions' as const,
+          }
+        : {
+            decisionSource: routingFallbackError ? ('neon-fallback' as const) : ('neon' as const),
+          }),
     },
     worker_prompt: workerPrompt,
     output_format: outputFormat,
     est_tokens: estTokens,
+    routingSource: routingDecision
+      ? 'decisions'
+      : routingFallbackError
+        ? 'neon-fallback'
+        : 'neon',
+    routingModel: routingDecision ? routingDecision.model : models.planner,
+    routingFallbackError,
   };
 }
 
@@ -449,6 +605,45 @@ export async function runPlannerPlan(
   const ai = new GoogleGenAI({ apiKey: getGeminiApiKey() });
   const startedAt = Date.now();
 
+  let routingDecision: PlanRoutingDecisionResult | null = null;
+  let routingFallbackError: string | null = null;
+  let decisionsTraceSummary: string | undefined;
+
+  if (models.decisionsEnabled) {
+    try {
+      routingDecision = await decidePlanRouting({
+        request: args.request,
+        brief: args.brief,
+        rubric: args.rubric,
+        answers: args.answers,
+        assessmentDetected: args.assessmentDetected,
+        skillCatalog: args.skillCatalog,
+      });
+
+      const skillLines = routingDecision.skills
+        .map((s) => `${s.name}:${s.selected ? 'on' : 'off'}(p=${Math.round(s.noul * 100)}%,conf=${Math.round(s.confidence * 100)}%)`)
+        .join(', ');
+      const toolLines = routingDecision.tools
+        .map((t) => `${t.name}:${t.selected ? 'on' : 'off'}(p=${Math.round(t.noul * 100)}%,conf=${Math.round(t.confidence * 100)}%)`)
+        .join(', ');
+      decisionsTraceSummary = `Decisions (${routingDecision.model}) Plan routing (${routingDecision.latencyMs}ms, ${routingDecision.tokensIn} tok): thinking=${routingDecision.thinking} (${Math.round(routingDecision.thinkingConfidence * 100)}% conf) | skills=[${skillLines}] | tools=[${toolLines}]`;
+    } catch (err) {
+      routingFallbackError = err instanceof Error ? err.message : String(err);
+      console.warn('[decisions] Plan routing failed, falling back to Neon:', routingFallbackError);
+      decisionsTraceSummary = `Decisions API error on Plan routing — fell back to Neon (${models.planner}): ${routingFallbackError}`;
+    }
+  }
+
+  const routingGuidance = routingDecision
+    ? [
+        '',
+        'Decisions API Routing (AUTHORITATIVE — keep these exact routing choices and write a matching worker_prompt and concise reasons):',
+        `- worker.thinking: "${routingDecision.thinking}" (confidence ${Math.round(routingDecision.thinkingConfidence * 100)}%)`,
+        `- Selected skills: ${routingDecision.skills.filter((s) => s.selected).map((s) => s.name).join(', ') || 'none'}`,
+        `- Selected tools: ${routingDecision.tools.filter((t) => t.selected).map((t) => t.name).join(', ') || 'none'}`,
+      ]
+    : [];
+
   const systemInstruction = [
     "You are Brief's execution planner. Given a confirmed brief, rubric, and catalog of available skills and tools, produce a concrete execution plan JSON matching the schema.",
     '',
@@ -461,6 +656,7 @@ export async function runPlannerPlan(
     '- Set output_format to "markdown" or "json:<schema name>". For exam-prep / finals study plan tasks, ALWAYS select the "exam-prep-planning" skill, include "ntumods" and "code_execution" tools, set output_format to "json:exam_plan", and instruct the worker to return the §11 JSON object {"exams":[{"module":"XX1234","date":"YYYY-MM-DD","name":"...","start_time":"...","end_time":"..."}],"plan":[{"date":"YYYY-MM-DD","module":"XX1234","hours":2,"topic":"..."}],"daily_hours_budget":N,"summary":"..."} anchored to live NTUMods exam dates.',
     '- Estimate total tokens (est_tokens) honestly as a positive integer.',
     '- Never do the final deliverable yourself; return ONLY the plan JSON.',
+    ...routingGuidance,
   ].join('\n');
 
   const prompt = [
@@ -523,7 +719,15 @@ export async function runPlannerPlan(
     throw new Error(`Planner returned invalid plan JSON: ${detail}`);
   }
 
-  const plan = normalizeExecutionPlan(parsed, models, args.skillCatalog, args.brief, args.rubric);
+  const plan = normalizeExecutionPlan(
+    parsed,
+    models,
+    args.skillCatalog,
+    args.brief,
+    args.rubric,
+    routingDecision,
+    routingFallbackError,
+  );
   const thoughtSummary = thoughtParts.join('\n\n');
   const tokensIn = response.usageMetadata?.promptTokenCount ?? 0;
   const tokensOut =
@@ -539,5 +743,10 @@ export async function runPlannerPlan(
     costUsd,
     latencyMs,
     rawText,
+    decisionsTokensIn: routingDecision?.tokensIn ?? 0,
+    decisionsTokensOut: routingDecision?.tokensOut ?? 0,
+    decisionsCostUsd: routingDecision?.costUsd ?? 0,
+    decisionsTraceSummary,
+    decisionsFallbackError: routingFallbackError,
   };
 }

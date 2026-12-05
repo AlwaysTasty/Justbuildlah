@@ -195,7 +195,9 @@ export async function executeComparePipeline(args: ComparePipelineArgs): Promise
     baselineModel: args.models.worker,
     baselineThinking: args.plan.worker.thinking,
     baselineTools,
-    graderModel: args.models.grader,
+    graderModel: args.models.decisionsEnabled ? args.models.decisionsModel : args.models.grader,
+    graderSource: args.models.decisionsEnabled ? 'decisions' : 'neon',
+    graderFallbackError: null,
     graderTokensIn: 0,
     graderTokensOut: 0,
     graderCostUsd: 0,
@@ -387,9 +389,10 @@ export async function executeComparePipeline(args: ComparePipelineArgs): Promise
       }),
     ]);
 
-    // 4. Run blind grader in a brand-new session on GRADER_MODEL.
+    // 4. Run blind grader (Decisions API when enabled, with automatic Neon fallback).
     const gradeRes = await runBlindGrader({
       graderModel: args.models.grader,
+      decisionsEnabled: args.models.decisionsEnabled,
       rawRequest: args.rawRequest,
       brief: args.brief,
       rubric: args.rubric,
@@ -448,7 +451,9 @@ export async function executeComparePipeline(args: ComparePipelineArgs): Promise
       baselineModel: args.models.worker,
       baselineThinking: baselineRes.thinking,
       baselineTools,
-      graderModel: args.models.grader,
+      graderModel: gradeRes.graderModel,
+      graderSource: gradeRes.graderSource,
+      graderFallbackError: gradeRes.fallbackError ?? null,
       graderTokensIn: gradeRes.tokensIn,
       graderTokensOut: gradeRes.tokensOut,
       graderCostUsd: gradeRes.costUsd,
@@ -469,12 +474,12 @@ export async function executeComparePipeline(args: ComparePipelineArgs): Promise
       createdAt: FieldValue.serverTimestamp(),
     });
 
-    await Promise.all([
+    const finalizeWrites: Promise<unknown>[] = [
       taskRef.collection('messages').add({
         role: 'grader',
         text: gradeRes.rawText,
-        model: args.models.grader,
-        thinking: 'high',
+        model: gradeRes.graderModel,
+        thinking: gradeRes.graderSource === 'decisions' ? null : 'high',
         tokensIn: gradeRes.tokensIn,
         tokensOut: gradeRes.tokensOut,
         createdAt: FieldValue.serverTimestamp(),
@@ -491,7 +496,19 @@ export async function executeComparePipeline(args: ComparePipelineArgs): Promise
         usage: cumulativeUsage,
         updatedAt: FieldValue.serverTimestamp(),
       }),
-    ]);
+    ];
+    if (gradeRes.decisionsTraceSummary && gradeRes.fallbackError) {
+      finalizeWrites.push(
+        taskRef.collection('thoughts').add({
+          runId: args.compareId,
+          stage: 'decisions-grader-fallback',
+          attempt: 1,
+          summary: gradeRes.decisionsTraceSummary,
+          createdAt: FieldValue.serverTimestamp(),
+        }),
+      );
+    }
+    await Promise.all(finalizeWrites);
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Blind comparison failed';
     console.error(`[compare] task=${args.taskId} failed:`, err);

@@ -42,9 +42,9 @@ export function ClarifyPanel({
     <section className="stage-sheet" aria-labelledby="clarify-heading">
       <div className="stage-header">
         <div>
-          <h2 id="clarify-heading" className="stage-title">
+          <h1 id="clarify-heading" className="stage-title">
             Clarify details
-          </h2>
+          </h1>
           <p className="stage-subtitle">
             Only questions whose answers change the deliverable or verification rubric.
           </p>
@@ -83,10 +83,10 @@ export function ClarifyPanel({
         <form onSubmit={(e) => void handleSubmit(e)}>
           <div className="clarify-list">
             {task.questions.map((item, idx) => (
-              <div key={`${item.q}-${idx}`} className="clarify-card">
+              <div key={`${item.q}-${idx}`} className="clarify-item">
                 <div className="clarify-q-row">
                   <span className="clarify-index">{idx + 1}.</span>
-                  <h3 className="clarify-question">{item.q}</h3>
+                  <h2 className="clarify-question">{item.q}</h2>
                 </div>
                 <p className="clarify-why">
                   <strong>Why:</strong> {item.why}

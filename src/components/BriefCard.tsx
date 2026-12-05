@@ -105,12 +105,12 @@ export function BriefCard({
     >
       <div className="stage-header">
         <div>
-          <h2 id="brief-heading" className="stage-title">
+          <h1 id="brief-heading" className="stage-title">
             Specification brief
-          </h2>
+          </h1>
           <p className="stage-subtitle">
             Edit any field or rubric criterion before confirming. Every criterion shows whether it
-            will be checked by deterministic code or by the verifier model.
+            will be checked by deterministic code or by an independent verifier.
           </p>
         </div>
         <span className={`status-badge${isConfirmed ? ' status-badge-confirmed' : ''}`}>
@@ -126,8 +126,16 @@ export function BriefCard({
 
       {task.assessmentDetected && (
         <div className="banner banner-warning" role="note">
-          Assessment notice: this request appears related to a graded assessment. Keep the
-          deliverable focused on planning, guidance, or study structure.
+          <strong>Coach mode active:</strong> this request appears related to a graded assessment.
+          Brief will guide, structure, and give feedback on your own draft — never write a final
+          submission.
+          {task.coachModeDecision?.source === 'decisions' &&
+            typeof task.coachModeDecision.confidence === 'number' && (
+              <span className="decision-inline-meta">
+                {' '}
+                (Detected with {Math.round(task.coachModeDecision.confidence * 100)}% confidence)
+              </span>
+            )}
         </div>
       )}
 
@@ -139,7 +147,7 @@ export function BriefCard({
         </div>
       )}
 
-      <form onSubmit={(e) => void handleConfirm(e)}>
+      <form noValidate onSubmit={(e) => void handleConfirm(e)}>
         <div className="brief-grid">
           <div className="brief-field-full">
             <label htmlFor="brief-objective" className="field-label">
@@ -186,9 +194,9 @@ export function BriefCard({
           </div>
         </div>
 
-        <div className="constraints-block">
+        <div className="stage-section">
           <div className="section-heading-row">
-            <h3 className="section-heading">Constraints</h3>
+            <h2 className="section-heading">Constraints</h2>
             {!isConfirmed && (
               <button
                 type="button"
@@ -233,9 +241,9 @@ export function BriefCard({
           )}
         </div>
 
-        <div className="rubric-block">
+        <div className="stage-section">
           <div className="section-heading-row">
-            <h3 className="section-heading">Verification rubric</h3>
+            <h2 className="section-heading">Verification rubric</h2>
             {!isConfirmed && (
               <button
                 type="button"
@@ -250,12 +258,12 @@ export function BriefCard({
 
           <div className="rubric-legend">
             <span>
-              <span className="check-pill check-pill-code">code</span> checked by a pure function in
-              the checks registry
+              <span className="check-pill check-pill-code">Code</span> verified by a deterministic
+              check
             </span>
             <span>
-              <span className="check-pill check-pill-llm">llm</span> scored by a fresh verifier with
-              an exact quote
+              <span className="check-pill check-pill-llm">Verifier</span> scored in a fresh session
+              with an exact quote
             </span>
           </div>
 
@@ -342,8 +350,8 @@ export function BriefCard({
                       <span>Weight</span>
                       <input
                         type="number"
-                        min={1}
-                        step={1}
+                        min={0}
+                        step="any"
                         className="input-control rubric-weight-input"
                         value={row.weight}
                         readOnly={isConfirmed}
@@ -385,11 +393,11 @@ export function BriefCard({
             {isConfirmed ? (
               <>
                 <button type="button" className="btn" onClick={onStartNew}>
-                  Start new brief
+                  New brief
                 </button>
                 {task.plan && (
                   <button type="button" className="btn btn-primary" onClick={onViewPlan}>
-                    Review execution plan →
+                    Review execution plan
                   </button>
                 )}
               </>

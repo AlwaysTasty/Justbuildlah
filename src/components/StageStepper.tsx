@@ -4,18 +4,16 @@ interface StageDef {
   id: PipelineStage;
   num: string | null;
   label: string;
-  available: boolean;
 }
 
 const STAGES: StageDef[] = [
-  { id: 'intake', num: '1', label: 'Intake', available: true },
-  { id: 'clarify', num: '2', label: 'Clarify', available: true },
-  { id: 'brief', num: '3', label: 'Brief', available: true },
-  { id: 'plan', num: '4', label: 'Plan', available: true },
-  { id: 'run', num: '5', label: 'Run', available: true },
-  { id: 'verify', num: '6', label: 'Verify', available: true },
-  { id: 'deliver', num: '7', label: 'Deliver', available: true },
-  { id: 'compare', num: null, label: 'Compare', available: true },
+  { id: 'intake', num: '1', label: 'Intake' },
+  { id: 'clarify', num: '2', label: 'Clarify' },
+  { id: 'brief', num: '3', label: 'Brief' },
+  { id: 'plan', num: '4', label: 'Plan' },
+  { id: 'run', num: '5', label: 'Run & Verify' },
+  { id: 'deliver', num: '6', label: 'Deliver' },
+  { id: 'compare', num: null, label: 'Compare' },
 ];
 
 interface StageStepperProps {
@@ -40,7 +38,6 @@ function isStageDone(stage: PipelineStage, task: TaskRecord | null, runs: RunRec
     case 'plan':
       return Boolean(task.plan) && (RUN_STARTED.has(task.status) || runs.length > 0);
     case 'run':
-      return task.status === 'done' || task.status === 'verifying';
     case 'verify':
       return task.status === 'done';
     case 'deliver':
@@ -62,14 +59,8 @@ function isStageClickable(stage: PipelineStage, task: TaskRecord | null, runs: R
     case 'plan':
       return Boolean(task.plan);
     case 'run':
-      return RUN_STARTED.has(task.status) || runs.length > 0;
     case 'verify':
-      return (
-        task.status === 'verifying' ||
-        task.status === 'done' ||
-        task.status === 'failed' ||
-        runs.some((r) => r.scores.length > 0)
-      );
+      return RUN_STARTED.has(task.status) || runs.length > 0;
     case 'deliver':
       return task.status === 'done' || runs.some((r) => r.outputText.length > 0);
     case 'compare':
@@ -82,20 +73,22 @@ function isStageClickable(stage: PipelineStage, task: TaskRecord | null, runs: R
 }
 
 export function StageStepper({ activeStage, task, runs, onSelectStage }: StageStepperProps) {
+  const normalizedActive: PipelineStage = activeStage === 'verify' ? 'run' : activeStage;
+
   return (
-    <nav className="stepper-bar" aria-label="Brief pipeline stages">
+    <nav className="stepper-nav" aria-label="Brief workflow stages">
       <ol className="stepper-list">
         {STAGES.map((stage, idx) => {
-          const isActive = activeStage === stage.id;
+          const isActive = normalizedActive === stage.id;
           const done = isStageDone(stage.id, task, runs);
           const clickable = isStageClickable(stage.id, task, runs);
-          const locked = !stage.available || (!clickable && !isActive);
+          const locked = !clickable && !isActive;
 
           const classNames = ['stepper-node'];
           if (isActive) classNames.push('stepper-node-active');
           else if (done) classNames.push('stepper-node-done');
           if (clickable) classNames.push('stepper-node-clickable');
-          if (locked && !isActive) classNames.push('stepper-node-locked');
+          if (locked) classNames.push('stepper-node-locked');
 
           const prevDone = idx > 0 && isStageDone(STAGES[idx - 1].id, task, runs);
 
@@ -103,9 +96,11 @@ export function StageStepper({ activeStage, task, runs, onSelectStage }: StageSt
             <li key={stage.id} className="stepper-item">
               {idx > 0 && (
                 <span
-                  className={`stepper-connector${prevDone ? ' stepper-connector-done' : ''}`}
+                  className={`stepper-sep${prevDone ? ' stepper-sep-done' : ''}`}
                   aria-hidden="true"
-                />
+                >
+                  /
+                </span>
               )}
               <button
                 type="button"
@@ -114,7 +109,11 @@ export function StageStepper({ activeStage, task, runs, onSelectStage }: StageSt
                 aria-current={isActive ? 'step' : undefined}
                 onClick={() => clickable && onSelectStage(stage.id)}
               >
-                {stage.num && <span className="stepper-num">{done && !isActive ? '✓' : stage.num}</span>}
+                {stage.num && (
+                  <span className="stepper-num" aria-hidden="true">
+                    {done && !isActive ? '✓' : stage.num}
+                  </span>
+                )}
                 <span>{stage.label}</span>
               </button>
             </li>

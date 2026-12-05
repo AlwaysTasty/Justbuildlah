@@ -29,6 +29,22 @@ function formatUsd(usd: number): string {
   return `$${usd.toFixed(4)}`;
 }
 
+function formatDecisionScoreTone(score: number): string {
+  if (score >= 2.25) return 'decision-score-high';
+  if (score >= 1.5) return 'decision-score-mid';
+  return 'decision-score-low';
+}
+
+function computeAvgDecisionsStats(
+  slot: ComparePublicSlot,
+): { avgScore: number; avgConf: number; count: number } | null {
+  const scored = slot.scores.filter((s) => typeof s.decisionScore === 'number');
+  if (scored.length === 0) return null;
+  const avgScore = scored.reduce((acc, s) => acc + (s.decisionScore ?? 0), 0) / scored.length;
+  const avgConf = scored.reduce((acc, s) => acc + (s.decisionConfidence ?? 0), 0) / scored.length;
+  return { avgScore, avgConf, count: scored.length };
+}
+
 function variantDisplayName(variant: CompareVariant): string {
   return variant === 'brief' ? 'Brief workflow' : 'Raw prompt baseline';
 }
@@ -37,8 +53,8 @@ function formatRevealedWinner(
   winner: 'A' | 'B' | 'tie' | null,
   mapping: { A: CompareVariant; B: CompareVariant },
 ): string {
-  if (winner === 'A') return `Output A — ${variantDisplayName(mapping.A)}`;
-  if (winner === 'B') return `Output B — ${variantDisplayName(mapping.B)}`;
+  if (winner === 'A') return `Output A (${variantDisplayName(mapping.A)})`;
+  if (winner === 'B') return `Output B (${variantDisplayName(mapping.B)})`;
   return 'Tie';
 }
 
@@ -50,7 +66,6 @@ function renderSlotCard(
 ) {
   const cardClasses = ['compare-specimen'];
   if (revealedVariant === 'brief') cardClasses.push('compare-specimen-brief');
-  else if (revealedVariant === 'baseline') cardClasses.push('compare-specimen-baseline');
 
   return (
     <article className={cardClasses.join(' ')} aria-label={`Specimen ${slot.label}`}>
@@ -63,7 +78,7 @@ function renderSlotCard(
             </h3>
             <span className="compare-specimen-sub">
               {revealedVariant
-                ? `Slot ${slot.label} · ${metrics?.model ?? ''} @ ${metrics?.thinking ?? ''}`
+                ? `Slot ${slot.label}, ${metrics?.model ?? ''} (${metrics?.thinking ?? ''})`
                 : 'Identity sealed until reveal'}
             </span>
           </div>
@@ -159,7 +174,6 @@ export function ComparePanel({
     }
   }
 
-  // Derive Brief vs Baseline rows for the post-reveal honest ledger
   let briefSlot: ComparePublicSlot | null = null;
   let baselineSlot: ComparePublicSlot | null = null;
   let briefMetrics: CompareSlotMetrics | null = null;
@@ -188,16 +202,16 @@ export function ComparePanel({
   const scoreMapB = new Map((comparison?.slotB?.scores ?? []).map((s) => [s.id, s]));
 
   const statusBadgeText = !comparison
-    ? 'not run'
+    ? 'Not run'
     : comparison.status === 'running_baseline'
-      ? 'running baseline'
+      ? 'Running baseline'
       : comparison.status === 'grading'
-        ? 'blind grading'
+        ? 'Blind grading'
         : comparison.status === 'ready'
-          ? 'blind scores ready'
+          ? 'Scores ready'
           : comparison.status === 'revealed'
-            ? 'revealed'
-            : 'failed';
+            ? 'Revealed'
+            : 'Failed';
 
   return (
     <section
@@ -206,13 +220,13 @@ export function ComparePanel({
     >
       <div className="stage-header">
         <div>
-          <h2 id="compare-heading" className="stage-title">
+          <h1 id="compare-heading" className="stage-title">
             Blind comparison (A vs. B)
-          </h2>
+          </h1>
           <p className="stage-subtitle">
             Baseline runs your original raw prompt on the same worker model, thinking level, and
-            tools — with no brief, skills, or verify loop. A fresh grader scores A and B in random
-            order and ignores length.
+            tools — with no brief, skills, or verification loop. A fresh grader scores A and B in
+            random order and ignores length.
           </p>
         </div>
         <span
@@ -240,6 +254,12 @@ export function ComparePanel({
       {comparison?.status === 'failed' && comparison.errorMessage && (
         <div className="banner banner-error" role="alert">
           Comparison failed: {comparison.errorMessage}
+        </div>
+      )}
+
+      {comparison?.graderFallbackError && (
+        <div className="banner banner-warning" role="note">
+          Calibrated grader fell back to {comparison.graderModel}: {comparison.graderFallbackError}
         </div>
       )}
 
@@ -280,7 +300,7 @@ export function ComparePanel({
         </button>
       </div>
 
-      {/* Live Progress Track during 202 background execution */}
+      {/* Live Progress Track */}
       {isRunning && comparison && (
         <div className="compare-progress-panel" role="status" aria-live="polite">
           <div className="progress-bar">
@@ -294,11 +314,19 @@ export function ComparePanel({
                   : 'compare-step-done'
               }`}
             >
-              <span className="compare-step-dot" aria-hidden="true" />
+              <span
+                className={`checklist-mark ${
+                  comparison.status === 'running_baseline'
+                    ? 'checklist-mark-doing'
+                    : 'checklist-mark-done'
+                }`}
+                aria-hidden="true"
+              >
+                {comparison.status === 'running_baseline' ? '…' : '✓'}
+              </span>
               <div>
                 <div className="compare-step-title">
-                  Run raw-prompt baseline ({comparison.baselineModel} @{' '}
-                  {comparison.baselineThinking})
+                  Run raw-prompt baseline ({comparison.baselineModel}, {comparison.baselineThinking})
                 </div>
                 <div className="compare-step-detail">
                   {comparison.status === 'running_baseline'
@@ -312,14 +340,21 @@ export function ComparePanel({
                 comparison.status === 'grading' ? 'compare-step-active' : ''
               }`}
             >
-              <span className="compare-step-dot" aria-hidden="true" />
+              <span
+                className={`checklist-mark ${
+                  comparison.status === 'grading' ? 'checklist-mark-doing' : ''
+                }`}
+                aria-hidden="true"
+              >
+                {comparison.status === 'grading' ? '…' : '2'}
+              </span>
               <div>
                 <div className="compare-step-title">
-                  Score A and B blindly ({comparison.graderModel}, new session)
+                  Score A and B blindly ({comparison.graderModel})
                 </div>
                 <div className="compare-step-detail">
                   {comparison.status === 'grading'
-                    ? 'Randomizing A/B order on server, scoring against rubric while ignoring length, and running quotes_exist on both...'
+                    ? 'Randomizing A/B order on the server, running code checks, and scoring each output independently...'
                     : 'Waiting for baseline output.'}
                 </div>
               </div>
@@ -328,20 +363,20 @@ export function ComparePanel({
         </div>
       )}
 
-      {/* Side-by-side Outputs: A and B */}
+      {/* Side-by-side Spread: A and B */}
       {comparison && comparison.slotA && comparison.slotB && !isRunning && (
         <>
-          <div className="plan-section">
+          <div className="stage-section">
             <div className="section-heading-row">
-              <h3 className="section-heading">Side-by-side outputs</h3>
+              <h2 className="section-heading">Side-by-side outputs</h2>
               <span className="footer-note">
                 {isRevealed
-                  ? 'Blind seal opened — identities and honest resource usage shown below'
-                  : 'Randomized order stored on server only · judge both outputs before revealing'}
+                  ? 'Blind seal opened — identities and resource usage shown below'
+                  : 'Randomized order stored on the server; inspect both before revealing'}
               </span>
             </div>
 
-            <div className="compare-specimens-grid">
+            <div className="compare-spread">
               {renderSlotCard(
                 comparison.slotA,
                 isRevealed && comparison.revealed ? comparison.revealed.mapping.A : null,
@@ -358,16 +393,17 @@ export function ComparePanel({
           </div>
 
           {/* Blind Rubric Scorecard Matrix */}
-          <div className="plan-section">
+          <div className="stage-section">
             <div className="section-heading-row">
               <div>
-                <h3 className="section-heading">Blind rubric scorecard</h3>
+                <h2 className="section-heading">Blind rubric scorecard</h2>
                 <p className="compare-section-note">
-                  Graded by {comparison.graderModel} in a new session (told to ignore length), with
-                  verbatim quotes_exist checked separately on A and B.
+                  {comparison.graderSource === 'decisions'
+                    ? `Scored independently by ${comparison.graderModel} on a 0–3 scale with calibrated confidence, alongside deterministic code checks.`
+                    : `Graded by ${comparison.graderModel} in a fresh session (ignoring length), with verbatim evidence quotes verified on both outputs.`}
                 </p>
               </div>
-              <span className="plan-meta-pill">
+              <span className="meta-tag">
                 {comparison.winner === 'A'
                   ? 'Output A ahead'
                   : comparison.winner === 'B'
@@ -384,113 +420,153 @@ export function ComparePanel({
             )}
 
             <div className="compare-matrix" role="table" aria-label="Blind rubric comparison">
-              <div className="compare-matrix-head" role="row">
-                <div role="columnheader">Rubric criterion</div>
-                <div role="columnheader">
-                  {isRevealed && comparison.revealed
-                    ? `Output A — ${variantDisplayName(comparison.revealed.mapping.A)}`
-                    : 'Output A'}
-                  <span className="compare-col-score">
-                    {comparison.slotA.passedCount}/{comparison.slotA.totalCount} (
-                    {comparison.slotA.weightedPct}%)
-                  </span>
-                </div>
-                <div role="columnheader">
-                  {isRevealed && comparison.revealed
-                    ? `Output B — ${variantDisplayName(comparison.revealed.mapping.B)}`
-                    : 'Output B'}
-                  <span className="compare-col-score">
-                    {comparison.slotB.passedCount}/{comparison.slotB.totalCount} (
-                    {comparison.slotB.weightedPct}%)
-                  </span>
+              <div role="rowgroup">
+                <div className="compare-matrix-head" role="row">
+                  <div role="columnheader">Rubric criterion</div>
+                  <div role="columnheader">
+                    {isRevealed && comparison.revealed
+                      ? `Output A (${variantDisplayName(comparison.revealed.mapping.A)})`
+                      : 'Output A'}
+                    <span className="compare-col-score">
+                      {comparison.slotA.passedCount}/{comparison.slotA.totalCount} (
+                      {comparison.slotA.weightedPct}%)
+                    </span>
+                  </div>
+                  <div role="columnheader">
+                    {isRevealed && comparison.revealed
+                      ? `Output B (${variantDisplayName(comparison.revealed.mapping.B)})`
+                      : 'Output B'}
+                    <span className="compare-col-score">
+                      {comparison.slotB.passedCount}/{comparison.slotB.totalCount} (
+                      {comparison.slotB.weightedPct}%)
+                    </span>
+                  </div>
                 </div>
               </div>
 
-              {scoreIds.map((id) => {
-                const rubricRow = rubricById.get(id);
-                const sA = scoreMapA.get(id);
-                const sB = scoreMapB.get(id);
+              <div role="rowgroup">
+                {scoreIds.map((id) => {
+                  const rubricRow = rubricById.get(id);
+                  const sA = scoreMapA.get(id);
+                  const sB = scoreMapB.get(id);
 
-                return (
-                  <div key={id} className="compare-matrix-row" role="row">
-                    <div className="compare-matrix-criterion" role="cell">
-                      <div className="compare-criterion-top">
-                        <span className="rubric-id">{id}</span>
-                        <span className="plan-meta-pill">w={rubricRow?.weight ?? 1}</span>
+                  return (
+                    <div key={id} className="compare-matrix-row" role="row">
+                      <div className="compare-matrix-criterion" role="cell">
+                        <div className="compare-criterion-top">
+                          <span className="rubric-id">{id}</span>
+                          <span className="meta-tag">w={rubricRow?.weight ?? 1}</span>
+                        </div>
+                        <div className="compare-criterion-text">
+                          {rubricRow?.criterion ?? `Criterion ${id}`}
+                        </div>
                       </div>
-                      <div className="compare-criterion-text">
-                        {rubricRow?.criterion ?? `Criterion ${id}`}
-                      </div>
-                    </div>
 
-                    {[
-                      { label: 'A', score: sA },
-                      { label: 'B', score: sB },
-                    ].map(({ label, score }) => {
-                      const isCodeCheck =
-                        score?.checkType === 'code' ||
-                        Boolean(score?.checkFn) ||
-                        rubricRow?.check.type === 'code';
-                      const checkFnName = score?.checkFn ?? rubricRow?.check.fn ?? null;
+                      {[
+                        { label: 'A', score: sA },
+                        { label: 'B', score: sB },
+                      ].map(({ label, score }) => {
+                        const isCodeCheck =
+                          score?.checkType === 'code' ||
+                          Boolean(score?.checkFn) ||
+                          rubricRow?.check.type === 'code';
+                        const checkFnName = score?.checkFn ?? rubricRow?.check.fn ?? null;
+                        const hasDecisionScore = typeof score?.decisionScore === 'number';
+                        const decScore = score?.decisionScore ?? 0;
+                        const decConfPct =
+                          typeof score?.decisionConfidence === 'number'
+                            ? Math.round(score.decisionConfidence * 100)
+                            : null;
+                        const decProbs = score?.decisionProbabilities;
 
-                      return (
-                        <div
-                          key={label}
-                          role="cell"
-                          className={`compare-matrix-cell ${
-                            score?.pass ? 'compare-cell-pass' : 'compare-cell-fail'
-                          }`}
-                        >
-                          <div className="compare-cell-badges">
-                            <span className="compare-mobile-slot">Output {label}</span>
-                            <span
-                              className={`verdict-pill ${
-                                score?.pass ? 'verdict-pill-pass' : 'verdict-pill-revise'
-                              }`}
-                            >
-                              {score?.pass ? 'pass' : 'fail'}
-                            </span>
-                            {isCodeCheck ? (
+                        return (
+                          <div
+                            key={label}
+                            role="cell"
+                            className={`compare-matrix-cell ${
+                              score?.pass ? 'compare-cell-pass' : 'compare-cell-fail'
+                            }`}
+                          >
+                            <div className="compare-cell-badges">
+                              <span className="compare-mobile-slot">Output {label}</span>
                               <span
-                                className={`quote-pill ${
-                                  score?.pass ? 'quote-pill-ok' : 'quote-pill-bad'
+                                className={`verdict-tag ${
+                                  score?.pass ? 'verdict-tag-pass' : 'verdict-tag-fail'
                                 }`}
                               >
-                                code: {checkFnName ?? 'check'} {score?.pass ? '✓' : '✗'}
+                                {score?.pass ? 'Pass' : 'Fail'}
                               </span>
-                            ) : score?.quoteValid === false ? (
-                              <span className="quote-pill quote-pill-bad">quotes_exist ✗</span>
-                            ) : score?.quoteValid === true ? (
-                              <span className="quote-pill quote-pill-ok">quotes_exist ✓</span>
-                            ) : (
-                              <span className="plan-meta-pill">omitted</span>
+                              {isCodeCheck && (
+                                <span
+                                  className={`check-pill ${
+                                    score?.pass ? 'check-pill-code' : 'verdict-tag-fail'
+                                  }`}
+                                >
+                                  {checkFnName ?? 'code check'}
+                                </span>
+                              )}
+                              {hasDecisionScore ? (
+                                <>
+                                  <span
+                                    className={`decision-score-pill ${formatDecisionScoreTone(decScore)}`}
+                                  >
+                                    {decScore.toFixed(2)}/3
+                                    {score?.decisionLabel ? ` (${score.decisionLabel})` : ''}
+                                  </span>
+                                  {decConfPct !== null && (
+                                    <span className="decision-conf-pill">{decConfPct}% conf</span>
+                                  )}
+                                </>
+                              ) : !isCodeCheck ? (
+                                score?.quoteValid === false ? (
+                                  <span className="verdict-tag verdict-tag-fail">Quote missing</span>
+                                ) : score?.quoteValid === true ? (
+                                  <span className="verdict-tag verdict-tag-pass">
+                                    Quote verified
+                                  </span>
+                                ) : (
+                                  <span className="meta-tag">Omitted</span>
+                                )
+                              ) : null}
+                            </div>
+                            {decProbs && (
+                              <div className="decision-prob-strip" aria-label="Score distribution">
+                                <span>Not met {Math.round((decProbs['0'] ?? 0) * 100)}%</span>
+                                <span>Partly {Math.round((decProbs['1'] ?? 0) * 100)}%</span>
+                                <span>Mostly {Math.round((decProbs['2'] ?? 0) * 100)}%</span>
+                                <span>Fully {Math.round((decProbs['3'] ?? 0) * 100)}%</span>
+                              </div>
                             )}
+                            {score?.evidence ? (
+                              <blockquote className="compare-cell-quote">
+                                {isCodeCheck ? (
+                                  score.evidence
+                                ) : (
+                                  <>&ldquo;{score.evidence}&rdquo;</>
+                                )}
+                              </blockquote>
+                            ) : !hasDecisionScore ? (
+                              <div className="compare-cell-empty">No verbatim quote cited.</div>
+                            ) : null}
+                            {score?.fix && <div className="compare-cell-fix">{score.fix}</div>}
                           </div>
-                          {score?.evidence ? (
-                            <blockquote className="compare-cell-quote">
-                              {isCodeCheck ? score.evidence : <>&ldquo;{score.evidence}&rdquo;</>}
-                            </blockquote>
-                          ) : (
-                            <div className="compare-cell-empty">(No verbatim quote cited)</div>
-                          )}
-                          {score?.fix && <div className="compare-cell-fix">{score.fix}</div>}
-                        </div>
-                      );
-                    })}
-                  </div>
-                );
-              })}
+                        );
+                      })}
+                    </div>
+                  );
+                })}
+              </div>
             </div>
           </div>
 
-          {/* Reveal Action (before reveal) OR Honest Ledger + Prompt Diff (after reveal) */}
+          {/* Reveal Gate */}
           {isReady && !isRevealed && (
             <div className="compare-reveal-gate">
               <div>
-                <h3 className="compare-reveal-title">Ready to reveal A and B?</h3>
+                <h2 className="compare-reveal-title">Ready to reveal A and B?</h2>
                 <p className="compare-reveal-copy">
                   The random mapping is stored on the server only. Revealing unlocks which output
-                  was Brief vs. the raw baseline, along with honest tokens, cost, and time for each.
+                  was Brief vs. the raw baseline, along with real tokens, cost, and time for each.
                 </p>
               </div>
               <button
@@ -499,22 +575,23 @@ export function ComparePanel({
                 disabled={revealing || busy}
                 onClick={() => void handleRevealClick()}
               >
-                {revealing ? 'Unlocking server mapping...' : 'Reveal which is which'}
+                {revealing ? 'Unlocking...' : 'Reveal which is which'}
               </button>
             </div>
           )}
 
+          {/* Post-Reveal Honest Ledger & Verdicts */}
           {isRevealed && briefSlot && baselineSlot && briefMetrics && baselineMetrics && (
             <div className="compare-reveal-panel">
               <div className="compare-reveal-banner">
                 <div>
-                  <h3 className="compare-reveal-banner-title">
-                    Output {briefSlot.label} was Brief workflow · Output {baselineSlot.label} was
-                    the raw prompt baseline
-                  </h3>
+                  <h2 className="compare-reveal-banner-title">
+                    Output {briefSlot.label} was Brief workflow, Output {baselineSlot.label} was the
+                    raw prompt baseline
+                  </h2>
                   <p className="compare-reveal-banner-sub">
-                    Brief costs more because it plans, verifies in a fresh session, and revises on
-                    failure — here are the real tokens, cost, and wall time for both sides.
+                    Brief spends more tokens because it plans, verifies in a fresh session, and
+                    revises on failure — here are the real tokens, cost, and wall time for both.
                   </p>
                 </div>
                 <span className="status-badge status-badge-confirmed">
@@ -607,7 +684,9 @@ export function ComparePanel({
                     </tr>
                     {(() => {
                       const briefDet = briefSlot.codeChecks.filter((c) => c.fn !== 'quotes_exist');
-                      const baseDet = baselineSlot.codeChecks.filter((c) => c.fn !== 'quotes_exist');
+                      const baseDet = baselineSlot.codeChecks.filter(
+                        (c) => c.fn !== 'quotes_exist',
+                      );
                       if (briefDet.length === 0 && baseDet.length === 0) return null;
                       const briefDetPass = briefDet.filter((c) => c.pass).length;
                       const baseDetPass = baseDet.filter((c) => c.pass).length;
@@ -628,22 +707,59 @@ export function ComparePanel({
                         </tr>
                       );
                     })()}
-                    <tr>
-                      <th scope="row">Verbatim quotes</th>
-                      <td className="ledger-num">
-                        {briefSlot.validQuoteCount}/
-                        {briefSlot.codeChecks.filter((c) => c.fn === 'quotes_exist').length} valid
-                      </td>
-                      <td className="ledger-num">
-                        {baselineSlot.validQuoteCount}/
-                        {baselineSlot.codeChecks.filter((c) => c.fn === 'quotes_exist').length}{' '}
-                        valid
-                      </td>
-                      <td className="ledger-num">
-                        {briefSlot.validQuoteCount - baselineSlot.validQuoteCount >= 0 ? '+' : ''}
-                        {briefSlot.validQuoteCount - baselineSlot.validQuoteCount}
-                      </td>
-                    </tr>
+                    {(() => {
+                      const briefDec = computeAvgDecisionsStats(briefSlot);
+                      const baseDec = computeAvgDecisionsStats(baselineSlot);
+                      if (!briefDec || !baseDec) return null;
+                      const delta = briefDec.avgScore - baseDec.avgScore;
+                      return (
+                        <tr>
+                          <th scope="row">Calibrated rubric avg</th>
+                          <td className="ledger-num ledger-brief">
+                            {briefDec.avgScore.toFixed(2)}/3
+                            <span className="ledger-sub">
+                              {Math.round(briefDec.avgConf * 100)}% avg confidence
+                            </span>
+                          </td>
+                          <td className="ledger-num">
+                            {baseDec.avgScore.toFixed(2)}/3
+                            <span className="ledger-sub">
+                              {Math.round(baseDec.avgConf * 100)}% avg confidence
+                            </span>
+                          </td>
+                          <td className="ledger-num">
+                            {delta >= 0 ? '+' : ''}
+                            {delta.toFixed(2)}
+                          </td>
+                        </tr>
+                      );
+                    })()}
+                    {(() => {
+                      const briefQuotesTotal = briefSlot.codeChecks.filter(
+                        (c) => c.fn === 'quotes_exist',
+                      ).length;
+                      const baseQuotesTotal = baselineSlot.codeChecks.filter(
+                        (c) => c.fn === 'quotes_exist',
+                      ).length;
+                      if (briefQuotesTotal === 0 && baseQuotesTotal === 0) return null;
+                      return (
+                        <tr>
+                          <th scope="row">Verbatim quotes</th>
+                          <td className="ledger-num">
+                            {briefSlot.validQuoteCount}/{briefQuotesTotal} valid
+                          </td>
+                          <td className="ledger-num">
+                            {baselineSlot.validQuoteCount}/{baseQuotesTotal} valid
+                          </td>
+                          <td className="ledger-num">
+                            {briefSlot.validQuoteCount - baselineSlot.validQuoteCount >= 0
+                              ? '+'
+                              : ''}
+                            {briefSlot.validQuoteCount - baselineSlot.validQuoteCount}
+                          </td>
+                        </tr>
+                      );
+                    })()}
                     <tr>
                       <th scope="row">Tokens (in / out)</th>
                       <td className="ledger-num">
@@ -672,7 +788,7 @@ export function ComparePanel({
                           briefMetrics.tokensOut -
                           (baselineMetrics.tokensIn + baselineMetrics.tokensOut)
                         ).toLocaleString()}{' '}
-                        tot
+                        total
                       </td>
                     </tr>
                     <tr>
@@ -696,15 +812,15 @@ export function ComparePanel({
                       <td className="ledger-num">
                         {formatLatency(briefMetrics.latencyMs)}
                         <span className="ledger-sub">
-                          {briefMetrics.attempts} attempt(s)
+                          {briefMetrics.attempts} attempt{briefMetrics.attempts === 1 ? '' : 's'}
                           {typeof briefMetrics.workerOnlyLatencyMs === 'number'
-                            ? ` · worker ${formatLatency(briefMetrics.workerOnlyLatencyMs)}`
+                            ? ` (worker ${formatLatency(briefMetrics.workerOnlyLatencyMs)})`
                             : ''}
                         </span>
                       </td>
                       <td className="ledger-num">
                         {formatLatency(baselineMetrics.latencyMs)}
-                        <span className="ledger-sub">1 shot (no verify)</span>
+                        <span className="ledger-sub">1 shot (no verification)</span>
                       </td>
                       <td className="ledger-num">
                         {briefMetrics.latencyMs - baselineMetrics.latencyMs >= 0 ? '+' : '-'}
@@ -712,17 +828,19 @@ export function ComparePanel({
                       </td>
                     </tr>
                     <tr>
-                      <th scope="row">Model &amp; tools</th>
+                      <th scope="row">Model and tools</th>
                       <td className="ledger-num">
-                        {briefMetrics.model} @ {briefMetrics.thinking}
+                        {briefMetrics.model} ({briefMetrics.thinking})
                         <span className="ledger-sub">
-                          {briefMetrics.toolCallCount} tool call(s)
+                          {briefMetrics.toolCallCount} tool{' '}
+                          {briefMetrics.toolCallCount === 1 ? 'call' : 'calls'}
                         </span>
                       </td>
                       <td className="ledger-num">
-                        {baselineMetrics.model} @ {baselineMetrics.thinking}
+                        {baselineMetrics.model} ({baselineMetrics.thinking})
                         <span className="ledger-sub">
-                          {baselineMetrics.toolCallCount} tool call(s)
+                          {baselineMetrics.toolCallCount} tool{' '}
+                          {baselineMetrics.toolCallCount === 1 ? 'call' : 'calls'}
                         </span>
                       </td>
                       <td className="ledger-num">
@@ -733,14 +851,14 @@ export function ComparePanel({
                 </table>
 
                 <p className="compare-grader-footnote">
-                  Blind grader session ({comparison.graderModel}, separate from both sides above):{' '}
-                  {comparison.graderTokensIn.toLocaleString()} in /{' '}
-                  {comparison.graderTokensOut.toLocaleString()} out ·{' '}
-                  {formatUsd(comparison.graderCostUsd)} · {formatLatency(comparison.graderLatencyMs)}
+                  Blind grader ({comparison.graderModel}, separate from both sides):{' '}
+                  {comparison.graderTokensIn.toLocaleString()} in,{' '}
+                  {comparison.graderTokensOut.toLocaleString()} out,{' '}
+                  {formatUsd(comparison.graderCostUsd)}, {formatLatency(comparison.graderLatencyMs)}
                 </p>
               </div>
 
-              <div className="plan-section">
+              <div className="stage-section">
                 <PromptDiffPanel
                   task={task}
                   activeRun={latestLayerRun}

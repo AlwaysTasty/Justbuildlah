@@ -1,10 +1,12 @@
 import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 import { applyQuotesExistChecks, type RunRubricCodeChecksResult } from './checks.js';
+import { decideBlindGradeOutput, type DecisionRubricItemScore } from './decisions.js';
 import { getGeminiApiKey } from './env.js';
 import { estimateCostUsd } from './pricing.js';
 import type {
   BriefDetails,
   CodeCheckResult,
+  DecisionSource,
   RubricItem,
   VerifierScore,
 } from './types.js';
@@ -53,6 +55,7 @@ const BLIND_GRADER_JSON_SCHEMA = {
 
 export interface BlindGraderArgs {
   graderModel: string;
+  decisionsEnabled?: boolean;
   rawRequest: string;
   brief: BriefDetails;
   rubric: RubricItem[];
@@ -79,6 +82,10 @@ export interface BlindGraderResult {
   winner_request: 'A' | 'B' | 'tie';
   rationale_request: string;
   thoughtSummary: string;
+  graderModel: string;
+  graderSource: DecisionSource;
+  decisionsTraceSummary?: string;
+  fallbackError?: string | null;
   tokensIn: number;
   tokensOut: number;
   costUsd: number;
@@ -150,31 +157,216 @@ function computeWeightedStats(scores: VerifierScore[], rubric: RubricItem[]): {
   passedCount: number;
   totalCount: number;
   weightedPct: number;
+  weightedFraction: number;
 } {
   const weightById = new Map(rubric.map((r) => [r.id, r.weight]));
   const totalCount = scores.length;
   const passedCount = scores.filter((s) => s.pass).length;
   const totalWeight = scores.reduce((sum, s) => sum + (weightById.get(s.id) ?? 1), 0);
-  const passedWeight = scores.reduce(
-    (sum, s) => sum + (s.pass ? (weightById.get(s.id) ?? 1) : 0),
-    0,
-  );
-  const weightedPct = totalWeight > 0 ? Math.round((passedWeight / totalWeight) * 100) : 0;
-  return { passedCount, totalCount, weightedPct };
+  const earnedWeight = scores.reduce((sum, s) => {
+    const w = weightById.get(s.id) ?? 1;
+    const isCode = s.checkType === 'code' || Boolean(s.checkFn);
+    const attainment =
+      !isCode && typeof s.decisionScore === 'number'
+        ? Math.max(0, Math.min(1, s.decisionScore / 3))
+        : s.pass
+          ? 1
+          : 0;
+    return sum + w * attainment;
+  }, 0);
+  const weightedFraction = totalWeight > 0 ? earnedWeight / totalWeight : 0;
+  const weightedPct = Math.round(weightedFraction * 100);
+  return { passedCount, totalCount, weightedPct, weightedFraction };
+}
+
+function buildDecisionsSlotScores(
+  rubric: RubricItem[],
+  detScores: VerifierScore[],
+  decisionItems: DecisionRubricItemScore[],
+): VerifierScore[] {
+  const detById = new Map(detScores.map((s) => [s.id, s]));
+  const decById = new Map(decisionItems.map((d) => [d.id, d]));
+
+  return rubric.map((item): VerifierScore => {
+    const det = detById.get(item.id);
+    const dec = decById.get(item.id);
+    if (det) {
+      return {
+        ...det,
+        ...(dec
+          ? {
+              decisionScore: dec.score,
+              decisionConfidence: dec.confidence,
+              decisionLabel: dec.label,
+              decisionProbabilities: dec.probabilities,
+            }
+          : {}),
+      };
+    }
+
+    const score = dec?.score ?? 0;
+    const confidence = dec?.confidence ?? 0;
+    const label = dec?.label ?? 'Not met';
+    const pass = score >= 2.0;
+    return {
+      id: item.id,
+      pass,
+      evidence: '',
+      fix: pass
+        ? null
+        : `Decisions scored ${score.toFixed(2)}/3 (${label}, ${Math.round(confidence * 100)}% confidence).`,
+      checkType: 'llm',
+      checkFn: null,
+      decisionScore: score,
+      decisionConfidence: confidence,
+      decisionLabel: label,
+      decisionProbabilities: dec?.probabilities,
+    };
+  });
+}
+
+function averageScoreAndConf(items: DecisionRubricItemScore[]): { avgScore: number; avgConf: number } {
+  if (items.length === 0) return { avgScore: 0, avgConf: 0 };
+  const avgScore = items.reduce((s, i) => s + i.score, 0) / items.length;
+  const avgConf = items.reduce((s, i) => s + i.confidence, 0) / items.length;
+  return { avgScore, avgConf };
+}
+
+async function runDecisionsBlindGrader(
+  args: BlindGraderArgs,
+  detChecksA: CodeCheckResult[],
+  detChecksB: CodeCheckResult[],
+  detScoresA: VerifierScore[],
+  detScoresB: VerifierScore[],
+): Promise<BlindGraderResult> {
+  const startedAt = Date.now();
+
+  // Strictly one independent Decisions API request per output (A and B, already randomly ordered).
+  const [resA, resB] = await Promise.all([
+    decideBlindGradeOutput({
+      rawRequest: args.rawRequest,
+      brief: args.brief,
+      rubric: args.rubric,
+      outputText: args.outputA,
+    }),
+    decideBlindGradeOutput({
+      rawRequest: args.rawRequest,
+      brief: args.brief,
+      rubric: args.rubric,
+      outputText: args.outputB,
+    }),
+  ]);
+
+  const latencyMs = Date.now() - startedAt;
+  const scoresA = buildDecisionsSlotScores(args.rubric, detScoresA, resA.itemScores);
+  const scoresB = buildDecisionsSlotScores(args.rubric, detScoresB, resB.itemScores);
+
+  const statsA = computeWeightedStats(scoresA, args.rubric);
+  const statsB = computeWeightedStats(scoresB, args.rubric);
+
+  let winner: 'A' | 'B' | 'tie';
+  if (statsA.weightedFraction > statsB.weightedFraction + 0.005) {
+    winner = 'A';
+  } else if (statsB.weightedFraction > statsA.weightedFraction + 0.005) {
+    winner = 'B';
+  } else {
+    winner = 'tie';
+  }
+
+  const avgA = averageScoreAndConf(resA.itemScores);
+  const avgB = averageScoreAndConf(resB.itemScores);
+  const codeSummary =
+    detChecksA.length > 0 || detChecksB.length > 0
+      ? ` Code checks: Output A ${detChecksA.filter((c) => c.pass).length}/${detChecksA.length}, Output B ${detChecksB.filter((c) => c.pass).length}/${detChecksB.length}.`
+      : '';
+
+  const rationale = [
+    `Independent blind Decisions scoring (${resA.model}, one request per output):`,
+    `Output A achieved ${statsA.passedCount}/${statsA.totalCount} (${statsA.weightedPct}%, avg ${avgA.avgScore.toFixed(2)}/3 @ ${Math.round(avgA.avgConf * 100)}% avg conf) vs. Output B ${statsB.passedCount}/${statsB.totalCount} (${statsB.weightedPct}%, avg ${avgB.avgScore.toFixed(2)}/3 @ ${Math.round(avgB.avgConf * 100)}% avg conf).${codeSummary}`,
+  ].join(' ');
+
+  const reqA = resA.originalRequestScore;
+  const reqB = resB.originalRequestScore;
+  let winner_request: 'A' | 'B' | 'tie';
+  if (reqA.score > reqB.score + 0.05) {
+    winner_request = 'A';
+  } else if (reqB.score > reqA.score + 0.05) {
+    winner_request = 'B';
+  } else {
+    winner_request = 'tie';
+  }
+
+  const rationale_request = `Scored solely against the original request: Output A scored ${reqA.score.toFixed(2)}/3 (${reqA.label}, ${Math.round(reqA.confidence * 100)}% conf) vs. Output B ${reqB.score.toFixed(2)}/3 (${reqB.label}, ${Math.round(reqB.confidence * 100)}% conf).`;
+
+  const tokensIn = resA.tokensIn + resB.tokensIn;
+  const tokensOut = resA.tokensOut + resB.tokensOut;
+  const costUsd = Number((resA.costUsd + resB.costUsd).toFixed(6));
+
+  const traceLines = [
+    `Decisions (${resA.model}) Blind Grader: 2 independent requests (${resA.latencyMs}ms + ${resB.latencyMs}ms, ${tokensIn} tok).`,
+    `Output A: ${statsA.weightedPct}% rubric (avg ${avgA.avgScore.toFixed(2)}/3, ${Math.round(avgA.avgConf * 100)}% conf), request=${reqA.score.toFixed(2)}/3 (${Math.round(reqA.confidence * 100)}% conf).`,
+    `Output B: ${statsB.weightedPct}% rubric (avg ${avgB.avgScore.toFixed(2)}/3, ${Math.round(avgB.avgConf * 100)}% conf), request=${reqB.score.toFixed(2)}/3 (${Math.round(reqB.confidence * 100)}% conf).`,
+  ].join('\n');
+
+  return {
+    slotA: {
+      scores: scoresA,
+      codeChecks: detChecksA,
+      passedCount: statsA.passedCount,
+      totalCount: statsA.totalCount,
+      weightedPct: statsA.weightedPct,
+      validQuoteCount: 0,
+    },
+    slotB: {
+      scores: scoresB,
+      codeChecks: detChecksB,
+      passedCount: statsB.passedCount,
+      totalCount: statsB.totalCount,
+      weightedPct: statsB.weightedPct,
+      validQuoteCount: 0,
+    },
+    winner,
+    rationale,
+    winner_request,
+    rationale_request,
+    thoughtSummary: traceLines,
+    graderModel: resA.model,
+    graderSource: 'decisions',
+    decisionsTraceSummary: traceLines,
+    fallbackError: null,
+    tokensIn,
+    tokensOut,
+    costUsd,
+    latencyMs,
+    rawText: JSON.stringify({
+      model: resA.model,
+      outputA: JSON.parse(resA.rawText),
+      outputB: JSON.parse(resB.rawText),
+    }),
+  };
 }
 
 /**
- * Runs the M4/M5 blind grader in a brand-new session on GRADER_MODEL.
- * Receives ONLY the original user request, brief/rubric, pre-run deterministic code checks
- * for Output A and Output B, and outputs "A" and "B" in randomized order, explicitly instructed
- * to ignore length. Deterministic code checks remain authoritative for `code` criteria, while
- * `quotes_exist` checks run separately on every `llm` criterion for both outputs.
+ * Runs the M4/M5/§8a blind grader.
+ * When DECISIONS_ENABLED is true, sends one independent Decisions API request per output
+ * (A and B, already randomly ordered) with a `"score"` question per rubric item.
+ * On any Decisions error (or when disabled), falls back to the existing Neon blind grader.
  */
 export async function runBlindGrader(args: BlindGraderArgs): Promise<BlindGraderResult> {
   const detChecksA = args.codeChecksA?.codeChecks ?? [];
   const detChecksB = args.codeChecksB?.codeChecks ?? [];
   const detScoresA = args.codeChecksA?.codeScores ?? [];
   const detScoresB = args.codeChecksB?.codeScores ?? [];
+
+  let fallbackError: string | null = null;
+  if (args.decisionsEnabled && args.rubric.length > 0) {
+    try {
+      return await runDecisionsBlindGrader(args, detChecksA, detChecksB, detScoresA, detScoresB);
+    } catch (err) {
+      fallbackError = err instanceof Error ? err.message : String(err);
+      console.warn('[decisions] Blind grader failed, falling back to Neon:', fallbackError);
+    }
+  }
 
   const handledByCodeIds = new Set([
     ...detChecksA.map((c) => c.id),
@@ -357,6 +549,10 @@ export async function runBlindGrader(args: BlindGraderArgs): Promise<BlindGrader
     (response.usageMetadata?.thoughtsTokenCount ?? 0);
   const costUsd = estimateCostUsd(args.graderModel, tokensIn, tokensOut);
 
+  const decisionsTraceSummary = fallbackError
+    ? `Decisions API error on Blind Grader — fell back to Neon (${args.graderModel}): ${fallbackError}`
+    : undefined;
+
   return {
     slotA: {
       scores: mergedScoresA,
@@ -379,6 +575,10 @@ export async function runBlindGrader(args: BlindGraderArgs): Promise<BlindGrader
     winner_request,
     rationale_request,
     thoughtSummary: thoughtParts.join('\n\n'),
+    graderModel: args.graderModel,
+    graderSource: fallbackError ? 'neon-fallback' : 'neon',
+    decisionsTraceSummary,
+    fallbackError,
     tokensIn,
     tokensOut,
     costUsd,

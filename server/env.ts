@@ -1,11 +1,15 @@
 export type WorkerRuntime = 'direct' | 'managed';
 
+export const DEFAULT_DECISIONS_MODEL = 'gemini-decision-1';
+
 export interface ModelConfig {
   planner: string;
   worker: string;
   verifier: string;
   grader: string;
   workerRuntime: WorkerRuntime;
+  decisionsEnabled: boolean;
+  decisionsModel: string;
 }
 
 function requireEnv(name: string): string {
@@ -14,6 +18,19 @@ function requireEnv(name: string): string {
     throw new Error(`Missing required environment variable: ${name}`);
   }
   return value;
+}
+
+export function isDecisionsEnabled(): boolean {
+  const raw = process.env.DECISIONS_ENABLED?.trim().toLowerCase();
+  if (!raw) return true; // default true
+  if (raw === 'false' || raw === '0' || raw === 'no' || raw === 'off') {
+    return false;
+  }
+  return true;
+}
+
+export function getDecisionsModel(): string {
+  return process.env.DECISIONS_MODEL?.trim() || DEFAULT_DECISIONS_MODEL;
 }
 
 export function getWorkerRuntime(): WorkerRuntime {
@@ -35,6 +52,8 @@ export function loadModelConfig(): ModelConfig {
     verifier: requireEnv('VERIFIER_MODEL'),
     grader: requireEnv('GRADER_MODEL'),
     workerRuntime: getWorkerRuntime(),
+    decisionsEnabled: isDecisionsEnabled(),
+    decisionsModel: getDecisionsModel(),
   };
 }
 

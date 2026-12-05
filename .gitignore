@@ -9,6 +9,7 @@ dist/
 .env.*
 !.env.example
 
-# Logs and OS files
+# Logs, temp, and OS files
 *.log
+*.tmp
 .DS_Store

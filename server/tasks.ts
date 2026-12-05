@@ -219,7 +219,9 @@ export function createTasksRouter(models: ModelConfig): Router {
     }
 
     try {
-      const result = await runPlannerIntake(models.planner, rawRequest);
+      const result = await runPlannerIntake(models.planner, rawRequest, {
+        decisionsEnabled: models.decisionsEnabled,
+      });
       const { questions, brief: plannerBrief, assessment_detected } = result.output;
       const brief: BriefDetails = {
         objective: plannerBrief.objective,
@@ -230,7 +232,10 @@ export function createTasksRouter(models: ModelConfig): Router {
       const rubric = plannerBrief.rubric;
       const clarifyCompleted = questions.length === 0;
       const title = deriveTitle(brief.objective, rawRequest);
-      const costUsd = estimateCostUsd(models.planner, result.tokensIn, result.tokensOut);
+      const plannerCostUsd = estimateCostUsd(models.planner, result.tokensIn, result.tokensOut);
+      const totalTokensIn = result.tokensIn + (result.decisionsTokensIn ?? 0);
+      const totalTokensOut = result.tokensOut + (result.decisionsTokensOut ?? 0);
+      const costUsd = Number((plannerCostUsd + (result.decisionsCostUsd ?? 0)).toFixed(6));
 
       const tasksCol = db.collection('users').doc(uid).collection('tasks');
       const taskRef = tasksCol.doc();
@@ -245,6 +250,7 @@ export function createTasksRouter(models: ModelConfig): Router {
         brief,
         rubric,
         assessmentDetected: assessment_detected,
+        coachModeDecision: result.coachModeDecision ?? null,
         plan: null,
         latestRunId: null,
         attemptCount: 0,
@@ -252,8 +258,8 @@ export function createTasksRouter(models: ModelConfig): Router {
         revisionLimitReached: false,
         errorMessage: null,
         usage: {
-          tokensIn: result.tokensIn,
-          tokensOut: result.tokensOut,
+          tokensIn: totalTokensIn,
+          tokensOut: totalTokensOut,
           costUsd,
         },
         createdAt: FieldValue.serverTimestamp(),
@@ -261,7 +267,7 @@ export function createTasksRouter(models: ModelConfig): Router {
       });
 
       const messagesCol = taskRef.collection('messages');
-      await Promise.all([
+      const writes: Promise<unknown>[] = [
         messagesCol.add({
           role: 'user',
           text: rawRequest,
@@ -287,7 +293,21 @@ export function createTasksRouter(models: ModelConfig): Router {
           summary: result.thoughtSummary,
           createdAt: FieldValue.serverTimestamp(),
         }),
-      ]);
+      ];
+      if (result.decisionsTraceSummary) {
+        writes.push(
+          taskRef.collection('thoughts').add({
+            runId: 'intake',
+            stage: result.decisionsFallbackError
+              ? 'decisions-intake-fallback'
+              : 'decisions-intake',
+            attempt: 0,
+            summary: result.decisionsTraceSummary,
+            createdAt: FieldValue.serverTimestamp(),
+          }),
+        );
+      }
+      await Promise.all(writes);
 
       res.status(201).json({
         taskId: taskRef.id,
@@ -298,6 +318,7 @@ export function createTasksRouter(models: ModelConfig): Router {
         brief,
         rubric,
         assessment_detected,
+        coachModeDecision: result.coachModeDecision ?? null,
       });
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Failed to create task';
@@ -355,6 +376,14 @@ export function createTasksRouter(models: ModelConfig): Router {
       });
 
       const { brief: plannerBrief, assessment_detected } = result.output;
+      const existingCoachDecision =
+        data.coachModeDecision && typeof data.coachModeDecision === 'object'
+          ? (data.coachModeDecision as Record<string, unknown>)
+          : null;
+      const finalAssessmentDetected =
+        existingCoachDecision?.source === 'decisions'
+          ? Boolean(data.assessmentDetected)
+          : assessment_detected;
       const brief: BriefDetails = {
         objective: plannerBrief.objective,
         deliverable: plannerBrief.deliverable,
@@ -379,7 +408,7 @@ export function createTasksRouter(models: ModelConfig): Router {
         answers,
         brief,
         rubric,
-        assessmentDetected: assessment_detected,
+        assessmentDetected: finalAssessmentDetected,
         usage: nextUsage,
         updatedAt: FieldValue.serverTimestamp(),
       });
@@ -420,7 +449,7 @@ export function createTasksRouter(models: ModelConfig): Router {
         clarifyCompleted: true,
         brief,
         rubric,
-        assessment_detected,
+        assessment_detected: finalAssessmentDetected,
       });
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Failed to update brief';
@@ -497,12 +526,14 @@ export function createTasksRouter(models: ModelConfig): Router {
 
       const prevUsage = readUsage(data.usage);
       const nextUsage: UsageTotals = {
-        tokensIn: prevUsage.tokensIn + planResult.tokensIn,
-        tokensOut: prevUsage.tokensOut + planResult.tokensOut,
-        costUsd: Number((prevUsage.costUsd + planResult.costUsd).toFixed(6)),
+        tokensIn: prevUsage.tokensIn + planResult.tokensIn + planResult.decisionsTokensIn,
+        tokensOut: prevUsage.tokensOut + planResult.tokensOut + planResult.decisionsTokensOut,
+        costUsd: Number(
+          (prevUsage.costUsd + planResult.costUsd + planResult.decisionsCostUsd).toFixed(6),
+        ),
       };
 
-      await Promise.all([
+      const planWrites: Promise<unknown>[] = [
         taskRef.update({
           title,
           status: 'planned',
@@ -529,7 +560,19 @@ export function createTasksRouter(models: ModelConfig): Router {
           summary: planResult.thoughtSummary,
           createdAt: FieldValue.serverTimestamp(),
         }),
-      ]);
+      ];
+      if (planResult.decisionsTraceSummary) {
+        planWrites.push(
+          taskRef.collection('thoughts').add({
+            runId: 'plan',
+            stage: planResult.decisionsFallbackError ? 'decisions-plan-fallback' : 'decisions-plan',
+            attempt: 0,
+            summary: planResult.decisionsTraceSummary,
+            createdAt: FieldValue.serverTimestamp(),
+          }),
+        );
+      }
+      await Promise.all(planWrites);
 
       res.json({
         taskId,
@@ -734,7 +777,9 @@ export function createTasksRouter(models: ModelConfig): Router {
           baselineModel: models.worker,
           baselineThinking: plan.worker.thinking,
           baselineTools,
-          graderModel: models.grader,
+          graderModel: models.decisionsEnabled ? models.decisionsModel : models.grader,
+          graderSource: models.decisionsEnabled ? 'decisions' : 'neon',
+          graderFallbackError: null,
           graderTokensIn: 0,
           graderTokensOut: 0,
           graderCostUsd: 0,
@@ -780,7 +825,7 @@ export function createTasksRouter(models: ModelConfig): Router {
         model: models.worker,
         thinking: plan.worker.thinking,
         tools: baselineTools,
-        graderModel: models.grader,
+        graderModel: models.decisionsEnabled ? models.decisionsModel : models.grader,
       });
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Failed to start blind comparison';

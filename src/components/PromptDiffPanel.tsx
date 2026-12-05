@@ -36,13 +36,13 @@ export function PromptDiffPanel({
 
   const missingElements: string[] = [];
   if (task.answers.length > 0) {
-    missingElements.push(`${task.answers.length} clarifying detail(s) left implicit`);
+    missingElements.push(`${task.answers.length} clarifying details left implicit`);
   }
   if (task.brief.audience) {
     missingElements.push('No explicit target audience');
   }
   if (task.brief.constraints.length > 0) {
-    missingElements.push(`${task.brief.constraints.length} constraint(s) unstated`);
+    missingElements.push(`${task.brief.constraints.length} constraints unstated`);
   }
   if (task.rubric.length > 0) {
     missingElements.push(`No acceptance rubric (${task.rubric.length} criteria)`);
@@ -56,8 +56,8 @@ export function PromptDiffPanel({
   if (task.answers.length > 0) {
     additions.push({
       tag: 'Clarified',
-      title: `${task.answers.length} answer(s) folded into the spec`,
-      detail: task.answers.map((a) => `${a.q} -> ${a.answer}`).join(' | '),
+      title: `${task.answers.length} answers folded into the spec`,
+      detail: task.answers.map((a) => `${a.q}: ${a.answer}`).join(' — '),
     });
   }
 
@@ -73,19 +73,19 @@ export function PromptDiffPanel({
         : '',
     ]
       .filter(Boolean)
-      .join(' | '),
+      .join('; '),
   });
 
   if (activeSkills.length > 0) {
     additions.push({
       tag: 'Skills',
-      title: `${activeSkills.length} domain skill(s) injected into system instruction`,
+      title: `${activeSkills.length} domain skills added to instructions`,
       detail: activeSkills
         .map((name) => {
           const reason = skillReasons.get(name);
           return reason ? `${name} (${reason})` : name;
         })
-        .join(' | '),
+        .join('; '),
     });
   }
 
@@ -94,8 +94,8 @@ export function PromptDiffPanel({
     const llmCount = task.rubric.length - codeCount;
     additions.push({
       tag: 'Rubric',
-      title: `${task.rubric.length} testable check(s) verified in a fresh session`,
-      detail: `${codeCount} code-type + ${llmCount} llm-type criteria, each requiring verbatim quotes_exist evidence.`,
+      title: `${task.rubric.length} testable checks verified in a fresh session`,
+      detail: `${codeCount} deterministic code checks and ${llmCount} verifier checks with verbatim quotes.`,
     });
   }
 
@@ -114,9 +114,9 @@ export function PromptDiffPanel({
     <div className="prompt-diff-panel">
       <div className="section-heading-row">
         <div>
-          <h3 className="section-heading">{heading}</h3>
+          <h2 className="section-heading">{heading}</h2>
           <p className="prompt-diff-sub">
-            See what Brief added to your intake prompt so you can write sharper prompts yourself.
+            See what Brief added to your intake request so you can write sharper prompts yourself.
           </p>
         </div>
         {briefWorkerPrompt && (
@@ -125,20 +125,22 @@ export function PromptDiffPanel({
             className="btn btn-small"
             onClick={() => void handleCopyBriefPrompt()}
           >
-            {copiedPrompt ? 'Copied Brief prompt' : "Copy Brief's prompt"}
+            <span className="btn-label-swap">
+              {copiedPrompt ? 'Copied prompt' : "Copy Brief's prompt"}
+            </span>
           </button>
         )}
       </div>
 
       <div className="prompt-diff-grid">
-        <div className="prompt-diff-card">
+        <div className="prompt-diff-col">
           <div className="prompt-diff-card-head">
             <span className="prompt-diff-title">Your original prompt</span>
-            <span className="plan-meta-pill">
+            <span className="meta-tag">
               {rawWordCount} {rawWordCount === 1 ? 'word' : 'words'}
             </span>
           </div>
-          <p className="prompt-diff-body">{task.request || '(No raw prompt recorded)'}</p>
+          <p className="prompt-diff-body">{task.request || 'No raw prompt recorded.'}</p>
           {missingElements.length > 0 && (
             <div className="prompt-diff-gaps">
               <div className="prompt-diff-gaps-label">Left underspecified</div>
@@ -151,31 +153,31 @@ export function PromptDiffPanel({
           )}
         </div>
 
-        <div className="prompt-diff-card prompt-diff-card-brief">
+        <div className="prompt-diff-col prompt-diff-col-brief">
           <div className="prompt-diff-card-head">
             <span className="prompt-diff-title">Brief&apos;s engineered prompt</span>
-            <span className="plan-meta-pill">
+            <span className="meta-tag">
               {briefWordCount} {briefWordCount === 1 ? 'word' : 'words'}
             </span>
           </div>
           <p className="prompt-diff-body">
-            {briefWorkerPrompt || '(Confirm the brief to generate a worker prompt.)'}
+            {briefWorkerPrompt || 'Confirm the brief to generate a worker prompt.'}
           </p>
           <div className="prompt-diff-tags">
             {activeSkills.map((skill) => (
               <span key={skill} className="check-pill check-pill-code">
-                skill: {skill}
+                Skill: {skill}
               </span>
             ))}
             {activeTools.map((tool) => (
-              <span key={tool} className="plan-meta-pill">
-                tool: {tool}
+              <span key={tool} className="meta-tag">
+                Tool: {tool}
               </span>
             ))}
             {(activeRun?.model || task.plan?.worker.model) && (
               <span className="check-pill check-pill-llm">
-                {activeRun?.model ?? task.plan?.worker.model} @{' '}
-                {activeRun?.thinking ?? task.plan?.worker.thinking}
+                {activeRun?.model ?? task.plan?.worker.model} (
+                {activeRun?.thinking ?? task.plan?.worker.thinking})
               </span>
             )}
           </div>

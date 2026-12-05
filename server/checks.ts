@@ -299,7 +299,7 @@ export function extractExamTaskConstraints(args: {
   rawRequest?: string;
 }): ExamTaskConstraints {
   const textCorpus = [
-    ...(args.answers ?? []).map((a) => `${a.q}: ${a.answer}`),
+    ...(args.answers ?? []).map((a) => a.answer),
     args.brief.objective,
     args.brief.deliverable,
     ...args.brief.constraints,
