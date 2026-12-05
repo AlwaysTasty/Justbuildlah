@@ -1,8 +1,11 @@
+export type WorkerRuntime = 'direct' | 'managed';
+
 export interface ModelConfig {
   planner: string;
   worker: string;
   verifier: string;
   grader: string;
+  workerRuntime: WorkerRuntime;
 }
 
 function requireEnv(name: string): string {
@@ -11,6 +14,14 @@ function requireEnv(name: string): string {
     throw new Error(`Missing required environment variable: ${name}`);
   }
   return value;
+}
+
+export function getWorkerRuntime(): WorkerRuntime {
+  const raw = (process.env.WORKER_RUNTIME ?? 'direct').trim().toLowerCase();
+  if (raw === 'direct' || raw === 'managed') {
+    return raw;
+  }
+  throw new Error(`Invalid WORKER_RUNTIME "${raw}". Expected "direct" or "managed".`);
 }
 
 /**
@@ -23,9 +34,14 @@ export function loadModelConfig(): ModelConfig {
     worker: requireEnv('WORKER_MODEL'),
     verifier: requireEnv('VERIFIER_MODEL'),
     grader: requireEnv('GRADER_MODEL'),
+    workerRuntime: getWorkerRuntime(),
   };
 }
 
 export function getGeminiApiKey(): string {
   return requireEnv('GEMINI_API_KEY');
+}
+
+export function getFirebaseProjectId(): string {
+  return requireEnv('FIREBASE_PROJECT_ID');
 }

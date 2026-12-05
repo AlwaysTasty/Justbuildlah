@@ -1,10 +1,16 @@
 import { GoogleGenAI, ThinkingLevel } from '@google/genai';
-import { getGeminiApiKey } from './env.js';
+import { getGeminiApiKey, type ModelConfig } from './env.js';
+import { estimateCostUsd, normalizeThinkingLevel } from './pricing.js';
+import type { SkillCatalogEntry } from './skills.js';
 import type {
+  BlueprintToolName,
   BriefDetails,
   ClarifyingAnswer,
   ClarifyingQuestion,
+  ExecutionPlan,
   PlannerIntakeOutput,
+  PlanSkillSelection,
+  PlanToolSelection,
   RubricItem,
 } from './types.js';
 
@@ -12,10 +18,12 @@ const PLANNER_SYSTEM_INSTRUCTION = [
   "You are Brief's planner. Turn a vague request into a precise brief. Ask at most 3 clarifying questions, only ones whose answers change the deliverable. Never do the task yourself. Prefer criteria that code can check. Return JSON matching the schema.",
   '',
   'Available deterministic code check functions (set check.type to "code" and check.fn to one of these when applicable; otherwise set check.type to "llm" and check.fn to null):',
-  '- exam_dates_match_ntumods',
-  '- no_study_after_exam',
-  '- hours_within_budget',
-  '- all_modules_covered',
+  '- exam_dates_match_ntumods (checks every module exam date against live NTUMods MCP)',
+  '- no_study_after_exam (checks no study block for a module is scheduled after its exam date)',
+  '- hours_within_budget (checks no calendar day exceeds the user daily study-hour budget)',
+  '- all_modules_covered (checks every target module receives at least the minimum study hours)',
+  '',
+  'For NTU exam-prep / finals study schedule requests: ask for the student\'s NTU module codes (e.g. SC2001, SC2006, MH1810) and daily study-hour budget if not yet provided, and include relevant deterministic code checks above alongside 1-2 testable `llm` quality criteria.',
 ].join('\n');
 
 const INTAKE_RESPONSE_JSON_SCHEMA = {
@@ -244,4 +252,292 @@ export async function runPlannerAnswer(
     'Incorporate the user answers into a complete, concrete, testable brief and rubric. Return an empty questions array ([]) now that the user has answered.';
 
   return callPlanner(plannerModel, prompt, extraInstruction);
+}
+
+const VALID_TOOLS = new Set<BlueprintToolName>([
+  'google_search',
+  'url_context',
+  'code_execution',
+  'ntumods',
+]);
+
+const PLAN_RESPONSE_JSON_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['skills', 'tools', 'worker', 'worker_prompt', 'output_format', 'est_tokens'],
+  properties: {
+    skills: {
+      type: 'array',
+      maxItems: 3,
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['name', 'reason'],
+        properties: {
+          name: { type: 'string' },
+          reason: { type: 'string' },
+        },
+      },
+    },
+    tools: {
+      type: 'array',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['name', 'reason'],
+        properties: {
+          name: {
+            type: 'string',
+            enum: ['google_search', 'url_context', 'code_execution', 'ntumods'],
+          },
+          reason: { type: 'string' },
+        },
+      },
+    },
+    worker: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['runtime', 'model', 'thinking', 'reason'],
+      properties: {
+        runtime: { type: 'string', enum: ['managed', 'direct'] },
+        model: { type: 'string' },
+        thinking: { type: 'string', enum: ['low', 'medium', 'high', 'xhigh'] },
+        reason: { type: 'string' },
+      },
+    },
+    worker_prompt: { type: 'string' },
+    output_format: { type: 'string' },
+    est_tokens: { type: 'number' },
+  },
+};
+
+export interface PlannerPlanResult {
+  plan: ExecutionPlan;
+  thoughtSummary: string;
+  tokensIn: number;
+  tokensOut: number;
+  costUsd: number;
+  latencyMs: number;
+  rawText: string;
+}
+
+function normalizeExecutionPlan(
+  raw: unknown,
+  models: ModelConfig,
+  skillCatalog: SkillCatalogEntry[],
+  brief: BriefDetails,
+  rubric: RubricItem[],
+): ExecutionPlan {
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const validSkillNames = new Set(skillCatalog.map((s) => s.name));
+
+  const seenSkills = new Set<string>();
+  const skills: PlanSkillSelection[] = Array.isArray(obj.skills)
+    ? obj.skills
+        .map((item): PlanSkillSelection | null => {
+          if (!item || typeof item !== 'object') return null;
+          const rec = item as Record<string, unknown>;
+          const name = typeof rec.name === 'string' ? rec.name.trim() : '';
+          const reason = typeof rec.reason === 'string' ? rec.reason.trim() : '';
+          if (!name || !validSkillNames.has(name) || seenSkills.has(name)) return null;
+          seenSkills.add(name);
+          return {
+            name,
+            reason: reason || 'Selected by planner for this brief.',
+            enabled: true,
+          };
+        })
+        .filter((s): s is PlanSkillSelection => s !== null)
+        .slice(0, 3)
+    : [];
+
+  const seenTools = new Set<BlueprintToolName>();
+  const tools: PlanToolSelection[] = Array.isArray(obj.tools)
+    ? obj.tools
+        .map((item): PlanToolSelection | null => {
+          if (!item || typeof item !== 'object') return null;
+          const rec = item as Record<string, unknown>;
+          const rawName = typeof rec.name === 'string' ? rec.name.trim() : '';
+          const reason = typeof rec.reason === 'string' ? rec.reason.trim() : '';
+          if (!VALID_TOOLS.has(rawName as BlueprintToolName)) return null;
+          const name = rawName as BlueprintToolName;
+          if (seenTools.has(name)) return null;
+          seenTools.add(name);
+          return {
+            name,
+            reason: reason || 'Recommended by planner.',
+            enabled: true,
+          };
+        })
+        .filter((t): t is PlanToolSelection => t !== null)
+    : [];
+
+  const rawWorker =
+    obj.worker && typeof obj.worker === 'object' ? (obj.worker as Record<string, unknown>) : {};
+  const thinking = normalizeThinkingLevel(rawWorker.thinking);
+  const workerReason =
+    typeof rawWorker.reason === 'string' && rawWorker.reason.trim().length > 0
+      ? rawWorker.reason.trim()
+      : `Selected ${thinking} thinking on ${models.worker} (${models.workerRuntime} runtime) for this brief.`;
+
+  const workerPrompt =
+    typeof obj.worker_prompt === 'string' && obj.worker_prompt.trim().length > 0
+      ? obj.worker_prompt.trim()
+      : `Produce the requested deliverable (${brief.deliverable}) to achieve: ${brief.objective}`;
+
+  const isExamPrepBrief =
+    skills.some((s) => s.name === 'exam-prep-planning') ||
+    rubric.some(
+      (r) =>
+        r.check.type === 'code' &&
+        (r.check.fn === 'exam_dates_match_ntumods' ||
+          r.check.fn === 'no_study_after_exam' ||
+          r.check.fn === 'hours_within_budget' ||
+          r.check.fn === 'all_modules_covered'),
+    );
+
+  // Ensure exam-prep tasks always include ntumods tool and §11 JSON output format.
+  if (isExamPrepBrief && !seenTools.has('ntumods')) {
+    tools.unshift({
+      name: 'ntumods',
+      reason: 'Fetch real NTU exam dates and module metadata from the NTUMods MCP server.',
+      enabled: true,
+    });
+    seenTools.add('ntumods');
+  }
+
+  let outputFormat =
+    typeof obj.output_format === 'string' && obj.output_format.trim().length > 0
+      ? obj.output_format.trim()
+      : 'markdown';
+
+  if (isExamPrepBrief && !outputFormat.toLowerCase().startsWith('json:')) {
+    outputFormat = 'json:exam_plan';
+  }
+
+  const estTokens =
+    typeof obj.est_tokens === 'number' && Number.isFinite(obj.est_tokens) && obj.est_tokens > 0
+      ? Math.round(obj.est_tokens)
+      : 2500;
+
+  return {
+    skills,
+    tools,
+    worker: {
+      runtime: models.workerRuntime,
+      model: models.worker,
+      thinking,
+      reason: workerReason,
+    },
+    worker_prompt: workerPrompt,
+    output_format: outputFormat,
+    est_tokens: estTokens,
+  };
+}
+
+export async function runPlannerPlan(
+  models: ModelConfig,
+  args: {
+    request: string;
+    brief: BriefDetails;
+    rubric: RubricItem[];
+    answers: ClarifyingAnswer[];
+    assessmentDetected: boolean;
+    skillCatalog: SkillCatalogEntry[];
+  },
+): Promise<PlannerPlanResult> {
+  const ai = new GoogleGenAI({ apiKey: getGeminiApiKey() });
+  const startedAt = Date.now();
+
+  const systemInstruction = [
+    "You are Brief's execution planner. Given a confirmed brief, rubric, and catalog of available skills and tools, produce a concrete execution plan JSON matching the schema.",
+    '',
+    'Rules:',
+    '- Pick up to 3 skills from the provided skill catalog (use exact skill names only) and explain why each was chosen.',
+    '- Recommend only relevant tools from [google_search, url_context, code_execution, ntumods] with a brief reason each; return [] if no external tools are required.',
+    `- Set worker.runtime to "${models.workerRuntime}" and worker.model to "${models.worker}".`,
+    '- Choose worker.thinking from ["low", "medium", "high", "xhigh"] based on task complexity and justify your choice.',
+    '- Write a crisp, self-contained worker_prompt that turns the brief, constraints, and rubric into clear execution instructions. If assessment_detected is true, instruct the worker to act in coach mode (guidance/feedback/study structure only, never writing a graded submission).',
+    '- Set output_format to "markdown" or "json:<schema name>". For exam-prep / finals study plan tasks, ALWAYS select the "exam-prep-planning" skill, include "ntumods" and "code_execution" tools, set output_format to "json:exam_plan", and instruct the worker to return the §11 JSON object {"exams":[{"module":"XX1234","date":"YYYY-MM-DD","name":"...","start_time":"...","end_time":"..."}],"plan":[{"date":"YYYY-MM-DD","module":"XX1234","hours":2,"topic":"..."}],"daily_hours_budget":N,"summary":"..."} anchored to live NTUMods exam dates.',
+    '- Estimate total tokens (est_tokens) honestly as a positive integer.',
+    '- Never do the final deliverable yourself; return ONLY the plan JSON.',
+  ].join('\n');
+
+  const prompt = [
+    `Original user request:\n${args.request}`,
+    '',
+    args.answers.length > 0
+      ? `Clarifying Q&A:\n${args.answers.map((a, i) => `${i + 1}. Q: ${a.q}\n   A: ${a.answer}`).join('\n')}`
+      : 'Clarifying Q&A: none',
+    '',
+    'Confirmed brief and rubric:',
+    JSON.stringify({ ...args.brief, rubric: args.rubric }, null, 2),
+    '',
+    `Assessment detected: ${args.assessmentDetected ? 'true (coach mode required)' : 'false'}`,
+    '',
+    'Available skills (name and description only):',
+    JSON.stringify(args.skillCatalog, null, 2),
+    '',
+    'Available tool names: google_search, url_context, code_execution, ntumods',
+  ].join('\n');
+
+  const response = await ai.models.generateContent({
+    model: models.planner,
+    contents: prompt,
+    config: {
+      systemInstruction,
+      responseMimeType: 'application/json',
+      responseJsonSchema: PLAN_RESPONSE_JSON_SCHEMA,
+      maxOutputTokens: 65536,
+      thinkingConfig: {
+        thinkingLevel: ThinkingLevel.HIGH,
+        includeThoughts: true,
+      },
+    },
+  });
+
+  const latencyMs = Date.now() - startedAt;
+  const parts = response.candidates?.[0]?.content?.parts ?? [];
+  const thoughtParts: string[] = [];
+  const answerParts: string[] = [];
+
+  for (const part of parts) {
+    if (typeof part.text !== 'string') continue;
+    if (part.thought) {
+      if (part.text.trim()) thoughtParts.push(part.text.trim());
+    } else {
+      answerParts.push(part.text);
+    }
+  }
+
+  const rawText = (response.text ?? answerParts.join('')).trim();
+  if (!rawText) {
+    throw new Error('Planner returned an empty plan response');
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : 'Invalid JSON';
+    throw new Error(`Planner returned invalid plan JSON: ${detail}`);
+  }
+
+  const plan = normalizeExecutionPlan(parsed, models, args.skillCatalog, args.brief, args.rubric);
+  const thoughtSummary = thoughtParts.join('\n\n');
+  const tokensIn = response.usageMetadata?.promptTokenCount ?? 0;
+  const tokensOut =
+    (response.usageMetadata?.candidatesTokenCount ?? 0) +
+    (response.usageMetadata?.thoughtsTokenCount ?? 0);
+  const costUsd = estimateCostUsd(models.planner, tokensIn, tokensOut);
+
+  return {
+    plan,
+    thoughtSummary,
+    tokensIn,
+    tokensOut,
+    costUsd,
+    latencyMs,
+    rawText,
+  };
 }

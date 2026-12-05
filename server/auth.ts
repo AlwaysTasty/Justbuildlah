@@ -1,9 +1,12 @@
 import type { NextFunction, Request, Response } from 'express';
 import { getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth, type DecodedIdToken } from 'firebase-admin/auth';
+import { getFirebaseProjectId } from './env.js';
+
+getFirebaseProjectId();
 
 if (getApps().length === 0) {
-  initializeApp();
+  initializeApp({ projectId: process.env.FIREBASE_PROJECT_ID });
 }
 
 export interface AuthenticatedRequest extends Request {

@@ -1,53 +1,95 @@
-import type { PipelineStage, TaskRecord } from '../types';
+import type { PipelineStage, RunRecord, TaskRecord } from '../types';
 
 interface StageDef {
   id: PipelineStage;
   num: string | null;
   label: string;
-  m1Available: boolean;
+  available: boolean;
 }
 
 const STAGES: StageDef[] = [
-  { id: 'intake', num: '1', label: 'Intake', m1Available: true },
-  { id: 'clarify', num: '2', label: 'Clarify', m1Available: true },
-  { id: 'brief', num: '3', label: 'Brief', m1Available: true },
-  { id: 'plan', num: '4', label: 'Plan', m1Available: false },
-  { id: 'run', num: '5', label: 'Run', m1Available: false },
-  { id: 'verify', num: '6', label: 'Verify', m1Available: false },
-  { id: 'deliver', num: '7', label: 'Deliver', m1Available: false },
-  { id: 'compare', num: null, label: 'Compare', m1Available: false },
+  { id: 'intake', num: '1', label: 'Intake', available: true },
+  { id: 'clarify', num: '2', label: 'Clarify', available: true },
+  { id: 'brief', num: '3', label: 'Brief', available: true },
+  { id: 'plan', num: '4', label: 'Plan', available: true },
+  { id: 'run', num: '5', label: 'Run', available: true },
+  { id: 'verify', num: '6', label: 'Verify', available: true },
+  { id: 'deliver', num: '7', label: 'Deliver', available: true },
+  { id: 'compare', num: null, label: 'Compare', available: true },
 ];
 
 interface StageStepperProps {
   activeStage: PipelineStage;
   task: TaskRecord | null;
+  runs: RunRecord[];
   onSelectStage: (stage: PipelineStage) => void;
 }
 
-function isStageDone(stage: PipelineStage, task: TaskRecord | null): boolean {
+const CONFIRMED_OR_LATER = new Set(['confirmed', 'planned', 'running', 'verifying', 'done', 'failed']);
+const RUN_STARTED = new Set(['running', 'verifying', 'done', 'failed']);
+
+function isStageDone(stage: PipelineStage, task: TaskRecord | null, runs: RunRecord[]): boolean {
   if (!task) return false;
-  if (stage === 'intake') return true;
-  if (stage === 'clarify') return task.clarifyCompleted || task.status === 'confirmed';
-  if (stage === 'brief') return task.status === 'confirmed';
-  return false;
+  switch (stage) {
+    case 'intake':
+      return true;
+    case 'clarify':
+      return task.clarifyCompleted || CONFIRMED_OR_LATER.has(task.status);
+    case 'brief':
+      return CONFIRMED_OR_LATER.has(task.status);
+    case 'plan':
+      return Boolean(task.plan) && (RUN_STARTED.has(task.status) || runs.length > 0);
+    case 'run':
+      return task.status === 'done' || task.status === 'verifying';
+    case 'verify':
+      return task.status === 'done';
+    case 'deliver':
+      return task.status === 'done';
+    case 'compare':
+      return task.comparison?.status === 'revealed';
+    default:
+      return false;
+  }
 }
 
-function isStageClickable(stage: PipelineStage, task: TaskRecord | null): boolean {
+function isStageClickable(stage: PipelineStage, task: TaskRecord | null, runs: RunRecord[]): boolean {
   if (stage === 'intake') return true;
   if (!task) return false;
-  if (stage === 'clarify' || stage === 'brief') return true;
-  return false;
+  switch (stage) {
+    case 'clarify':
+    case 'brief':
+      return true;
+    case 'plan':
+      return Boolean(task.plan);
+    case 'run':
+      return RUN_STARTED.has(task.status) || runs.length > 0;
+    case 'verify':
+      return (
+        task.status === 'verifying' ||
+        task.status === 'done' ||
+        task.status === 'failed' ||
+        runs.some((r) => r.scores.length > 0)
+      );
+    case 'deliver':
+      return task.status === 'done' || runs.some((r) => r.outputText.length > 0);
+    case 'compare':
+      return (
+        task.status === 'done' ||
+        runs.some((r) => r.outputText.length > 0) ||
+        Boolean(task.comparison)
+      );
+  }
 }
 
-export function StageStepper({ activeStage, task, onSelectStage }: StageStepperProps) {
+export function StageStepper({ activeStage, task, runs, onSelectStage }: StageStepperProps) {
   return (
     <nav className="stepper-bar" aria-label="Brief pipeline stages">
       <ol className="stepper-list">
         {STAGES.map((stage, idx) => {
           const isActive = activeStage === stage.id;
-          const done = isStageDone(stage.id, task);
-          const clickable = isStageClickable(stage.id, task);
-          const locked = !stage.m1Available || (!task && stage.id !== 'intake');
+          const done = isStageDone(stage.id, task, runs);
+          const clickable = isStageClickable(stage.id, task, runs);
+          const locked = !stage.available || (!clickable && !isActive);
 
           const classNames = ['stepper-node'];
           if (isActive) classNames.push('stepper-node-active');
@@ -55,7 +97,7 @@ export function StageStepper({ activeStage, task, onSelectStage }: StageStepperP
           if (clickable) classNames.push('stepper-node-clickable');
           if (locked && !isActive) classNames.push('stepper-node-locked');
 
-          const prevDone = idx > 0 && isStageDone(STAGES[idx - 1].id, task);
+          const prevDone = idx > 0 && isStageDone(STAGES[idx - 1].id, task, runs);
 
           return (
             <li key={stage.id} className="stepper-item">

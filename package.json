@@ -17,6 +17,7 @@
   },
   "dependencies": {
     "@google/genai": "^1.0.0",
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "dotenv": "^16.4.7",
     "express": "^4.21.2",
     "firebase": "^11.10.0",

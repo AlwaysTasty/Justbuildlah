@@ -12,10 +12,17 @@ interface BriefCardProps {
   task: TaskRecord;
   submitting: boolean;
   onConfirm: (brief: BriefDetails, rubric: RubricItem[]) => Promise<void>;
+  onViewPlan: () => void;
   onStartNew: () => void;
 }
 
-export function BriefCard({ task, submitting, onConfirm, onStartNew }: BriefCardProps) {
+export function BriefCard({
+  task,
+  submitting,
+  onConfirm,
+  onViewPlan,
+  onStartNew,
+}: BriefCardProps) {
   const [brief, setBrief] = useState<BriefDetails>(task.brief);
   const [rubric, setRubric] = useState<RubricItem[]>(task.rubric);
 
@@ -35,7 +42,13 @@ export function BriefCard({ task, submitting, onConfirm, onStartNew }: BriefCard
     );
   }, [syncKey]);
 
-  const isConfirmed = task.status === 'confirmed';
+  const isConfirmed =
+    task.status === 'confirmed' ||
+    task.status === 'planned' ||
+    task.status === 'running' ||
+    task.status === 'verifying' ||
+    task.status === 'done' ||
+    task.status === 'failed';
 
   function updateConstraint(index: number, value: string) {
     setBrief((prev) => {
@@ -120,8 +133,9 @@ export function BriefCard({ task, submitting, onConfirm, onStartNew }: BriefCard
 
       {isConfirmed && (
         <div className="banner banner-confirmed" role="status">
-          Brief confirmed and saved. No execution plan has been generated yet (Plan and Run arrive
-          in M2).
+          {task.plan
+            ? 'Brief confirmed and execution plan generated. Review the plan before running.'
+            : 'Brief confirmed and saved.'}
         </div>
       )}
 
@@ -364,21 +378,28 @@ export function BriefCard({ task, submitting, onConfirm, onStartNew }: BriefCard
         <div className="stage-footer">
           <span className="footer-note">
             {isConfirmed
-              ? 'Status is confirmed. Writes are stored in Firestore through the server.'
-              : 'Nothing runs until you confirm.'}
+              ? 'Brief locked. Proceed to the execution plan or start a new brief.'
+              : 'Nothing runs until you confirm. Confirming generates the execution plan.'}
           </span>
           <div className="footer-actions">
             {isConfirmed ? (
-              <button type="button" className="btn btn-primary" onClick={onStartNew}>
-                Start new brief
-              </button>
+              <>
+                <button type="button" className="btn" onClick={onStartNew}>
+                  Start new brief
+                </button>
+                {task.plan && (
+                  <button type="button" className="btn btn-primary" onClick={onViewPlan}>
+                    Review execution plan →
+                  </button>
+                )}
+              </>
             ) : (
               <button
                 type="submit"
                 className="btn btn-confirm"
                 disabled={submitting || brief.objective.trim().length === 0}
               >
-                {submitting ? 'Confirming...' : 'Confirm brief'}
+                {submitting ? 'Building plan...' : 'Confirm & build plan'}
               </button>
             )}
           </div>
