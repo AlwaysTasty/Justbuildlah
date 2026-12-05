@@ -1,0 +1,69 @@
+Pre-work & credits
+Credits
+You get $50 in Google Cloud credits, which can be used in Antigravity. Flash models are recommended to stay within quota. Claim them on-site at 10:35 am at goo.gle/justbuildlah-credits, and sign in with your personal Gmail.
+
+Accounts
+Use your personal Gmail to claim credits.
+
+Google Antigravity
+Available if you want to use it. Credits can be used here.
+
+Zero to One handbook
+A community handbook on building apps, agents and workflows with Google AI: g.dev/ai/build.
+
+ules & ideas to avoid
+The theme: build something practical that solves a real problem in your daily life, work or community.
+
+Built with Gemini
+Build your project during the buildathon using Gemini, and deploy it on Cloud Run. Credits are provided to help you get started.
+
+Start from scratch today
+Build your project from scratch during the event.
+
+Solo or pair
+Take part on your own or with one partner. Pick one track when you sign up.
+
+Deploy on Cloud Run
+Final projects must be deployed on Cloud Run.
+
+Open source
+Publish the code behind your demo under an approved licence.
+
+Respect rights and policies
+Only use code, data and assets you have the right to use. Follow laws, ethical guidelines and platform policies. Projects that break the rules may be disqualified.
+
+Protect private data
+Keep API keys and private data out of your public repository.
+
+Please steer clear of
+
+Generic starter apps
+Basic to-do lists, Pomodoro timers, simple habit trackers, weather dashboards or standard note-taking apps.
+
+Overdone wrapper concepts
+Generic chatbots, standard dashboards, simple image analysers, AI mental health advisors, AI job application screeners, AI nutrition coaches and personality analysers.
+
+What judges look for
+
+Use of Gemini and Google services
+Show which part Gemini handles and how the services support it.
+
+Technical merit
+Explain a hard part you got working and how you checked it.
+
+Execution
+Run the core task all the way through on the deployed project.
+
+Wow factor
+Show the surprising or memorable moment, and why it matters.
+
+Judging format
+Prelims run from 4:00 to 5:00 pm. The novice (Prompt Builders) and builder (Technical Developers) tracks are judged separately from your submissions: a demo video up to 3 minutes, a public GitHub repository, and a live Cloud Run project. Show one working flow, and make it clear where Gemini helps and what the user can do when it works. Finals run from 5:00 to 5:45 pm on one stage, with up to five finalists from each track (up to 10 teams). Each team has 3 minutes to pitch and demo, with no Q&A.
+
+Submission
+The deploy and submit window is 3:30 to 4:00 pm SGT. Submissions close at 4:00 pm. Final projects must be deployed on Cloud Run. Each track has its own submission link, so projects go to the right judging pool. Finals start at 5:00 pm.
+
+What to submit
+You need all three: a demo video up to 3 minutes, a public GitHub repository, and a live Cloud Run project. Use the submission link for your track, so your project goes to the right judging pool.
+Demo video tips
+Use the first 10 seconds to say who it is for and what they get, with the input or result on screen as you say it. Then show one workflow, point out the step Gemini handles, and end on what the user can now do.
